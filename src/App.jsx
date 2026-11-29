@@ -2555,20 +2555,28 @@ export default function App() {
 
                         <div className="flex flex-col gap-3.5">
                             <div className="flex flex-col gap-1.5">
-                                <label className="text-xs font-semibold text-slate-700">Project Key <span className="text-rose-500">*</span></label>
+                                <label className="text-xs font-semibold text-slate-700">Studio <span className="text-rose-500">*</span></label>
                                 <div className="flex gap-2">
                                     <div className="flex-1 min-w-0">
                                         <SearchableDropdown 
-                                            ref={projectKeyRef}
-                                            options={availableProjects} 
-                                            value={sheetName} 
-                                            onChange={val => {
-                                                setSheetName(val);
-                                                setFormErrors(prev => prev.filter(err => err !== "Project Key"));
-                                            }} 
-                                            placeholder="Select Project Key (e.g. STR)..."
-                                            isError={formErrors.includes("Project Key")}
-                                        />
+    ref={projectKeyRef}
+    options={availableProjects} 
+    value={sheetName} 
+    onChange={val => {
+        if (val !== sheetName) {
+            setSelectedEpicKey([]);
+            setEpicOptions([]);
+            setSelectedTaskKey([]);
+            setEpicTasksList([]);
+            setSelectedParent('All');
+            setJiraParents([]);
+        }
+        setSheetName(val);
+        setFormErrors(prev => prev.filter(err => err !== "Project Key"));
+    }} 
+    placeholder="Select Project Key (e.g. STR)..."
+    isError={formErrors.includes("Project Key")}
+/>
                                     </div>
                                     <button type="button" onClick={handleLoadStatuses} className="px-3 h-[38px] bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all flex items-center gap-1 shrink-0">
                                         <span>↻ Sync</span>
@@ -2595,7 +2603,7 @@ export default function App() {
                                 <div className="flex flex-col gap-3 p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-100">
                                     <div className="flex flex-col gap-1.5">
                                         <div className="flex justify-between items-center">
-                                            <label className="text-xs font-bold text-indigo-900">Select Epic (Game)</label>
+                                            <label className="text-xs font-bold text-indigo-900">Select Epic ( Game Id - TESTING )</label>
                                             {isLoadingEpics && <span className="text-[10px] text-indigo-600 animate-pulse font-semibold">Syncing...</span>}
                                         </div>
                                         <SearchableDropdown
@@ -2609,7 +2617,7 @@ export default function App() {
 
                                     <div className="flex flex-col gap-1.5">
                                         <div className="flex justify-between items-center">
-                                            <label className="text-xs font-bold text-indigo-900">Target Task ([QC] Bugs List) <span className="text-rose-500">*</span></label>
+                                            <label className="text-xs font-bold text-indigo-900">Select Task - ( [QC] Bug List )<span className="text-rose-500">*</span></label>
                                             {isLoadingTasks && <span className="text-[10px] text-indigo-600 animate-pulse font-semibold">Loading...</span>}
                                         </div>
                                         <SearchableDropdown
@@ -2742,7 +2750,7 @@ export default function App() {
                         <div className="flex flex-col gap-3.5">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div className="flex flex-col gap-1.5">
-                                    <label className="text-xs font-semibold text-slate-700">Report Name <span className="text-rose-500">*</span></label>
+                                    <label className="text-xs font-semibold text-slate-700">Game ID - Game Name <span className="text-rose-500">*</span></label>
                                     <input 
                                         ref={reportNameRef}
                                         type="text" 
@@ -2960,7 +2968,7 @@ export default function App() {
                                     <div className="p-3 border-t border-slate-200 bg-slate-50">
                                         {statusPillList.length === 0 ? (
                                             <div className="p-3 text-center text-xs text-slate-400 italic">
-                                                Select a Project Key and click <strong>↻ Sync</strong>.
+                                                Select a Studio and click <strong>↻ Sync</strong>.
                                             </div>
                                         ) : (
                                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
