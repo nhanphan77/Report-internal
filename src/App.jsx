@@ -277,6 +277,81 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
     );
 });
 
+const ComboboxInput = React.forwardRef(({ options, value, onChange, placeholder, isError }, ref) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const wrapperRef = useRef(null);
+
+    useEffect(() => {
+        const handleClickOutside = (event) => {
+            if (wrapperRef.current && !wrapperRef.current.contains(event.target)) {
+                setIsOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        return () => document.removeEventListener('mousedown', handleClickOutside);
+    }, []);
+
+    const filteredOptions = options.filter(opt =>
+        (opt.label || opt).toString().toLowerCase().includes(String(value || '').toLowerCase())
+    );
+
+    return (
+        <div ref={wrapperRef} className="relative w-full">
+            <div className="relative flex items-center">
+                <input
+                    ref={ref}
+                    type="text"
+                    value={value}
+                    onChange={e => {
+                        onChange(e.target.value);
+                        if (options.length > 0) setIsOpen(true);
+                    }}
+                    onFocus={() => {
+                        if (options.length > 0) setIsOpen(true);
+                    }}
+                    placeholder={placeholder}
+                    className={`w-full h-[38px] pl-3 ${options.length > 0 ? 'pr-8' : 'pr-3'} bg-white border rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${isError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
+                />
+                {options.length > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => setIsOpen(!isOpen)}
+                        className="absolute right-2.5 text-slate-400 hover:text-slate-600 text-[10px] p-1"
+                        tabIndex={-1}
+                    >
+                        ▼
+                    </button>
+                )}
+            </div>
+            {isOpen && options.length > 0 && (
+                <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto py-1">
+                    {filteredOptions.length > 0 ? filteredOptions.map((opt, i) => {
+                        const val = opt.value !== undefined ? opt.value : opt;
+                        const lbl = opt.label !== undefined ? opt.label : opt;
+                        const isSelected = String(value) === String(val);
+                        return (
+                            <div
+                                key={i}
+                                className={`px-3 py-2 text-xs font-medium hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer transition-colors border-b border-slate-50 last:border-0 truncate ${isSelected ? 'bg-indigo-50/60 text-indigo-700 font-semibold' : 'text-slate-700'}`}
+                                onClick={() => {
+                                    onChange(String(val));
+                                    setIsOpen(false);
+                                }}
+                            >
+                                {lbl}
+                            </div>
+                        );
+                    }) : (
+                        <div className="px-3 py-2.5 text-xs text-slate-400 text-center font-medium">
+                            Using custom Board ID: <strong className="text-slate-700">{value}</strong>
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+});
+
 let refreshPromise = null;
 
 const fetchBoardIdByProject = async (jiraCloudId, projectKey, fetchWithAuth) => {
@@ -2502,20 +2577,19 @@ export default function App() {
                             </div>
 
                             <div className="flex flex-col gap-1.5">
-                                <label className="text-xs font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
-                                <SearchableDropdown
-                                    ref={boardIdRef}
-                                    options={boardOptions}
-                                    value={selectedBoardId}
-                                    onChange={val => {
-                                        setSelectedBoardId(val);
-                                        setFormErrors(prev => prev.filter(err => err !== "Board ID"));
-                                    }}
-                                    placeholder="Select or type Board ID..."
-                                    isError={formErrors.includes("Board ID")}
-                                    allowCustom={true}
-                                />
-                            </div>
+    <label className="text-xs font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
+    <ComboboxInput
+        ref={boardIdRef}
+        options={boardOptions}
+        value={selectedBoardId}
+        onChange={val => {
+            setSelectedBoardId(val);
+            setFormErrors(prev => prev.filter(err => err !== "Board ID"));
+        }}
+        placeholder="Type or select Board ID..."
+        isError={formErrors.includes("Board ID")}
+    />
+</div>
 
                             {activeTabMode === 'hierarchy' ? (
                                 <div className="flex flex-col gap-3 p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-100">
