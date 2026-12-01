@@ -5,10 +5,12 @@ const GOOGLE_CLIENT_ID = "149310433677-4qv9hp52p00s4csq1eb1trj23nsiu945.apps.goo
 const ATLASSIAN_CLIENT_ID = "OULWq49W7enCX1cVWMFtRTlj2axvx0Ge";
 
 const DEFAULT_SCOPES = [
-    "Logic", "Logic UI", "Specific UI", "Interruption", "Sound",
-    "Tutorial/Trial", "Data", " Promotion", "Common Behaviour",
-    "Compatibility", "UAT", "Regression Test", "Check Feedback",
-    "Crosscheck", "Betfail", "Ban & Maintainance"
+    "Logic", "Logic UI", "Specific UI", "Data", "Promotion",
+    "Interruption", "Sound", "Tutorial/Trial", "Compatibility",
+    "OBF", "Performance", "Betfail", "Ban & Maintainance",
+    "Common Behaviour", "Betting History Auto Delete",
+    "UAT", "UAT/Happy case", "Symbol mapping",
+    "Regression Test", "Check Feedback", "Crosscheck", "Verify Tickets"
 ];
 
 const cleanStatusName = (s) => (s || '').trim().replace(/\s+/g, ' ').toUpperCase();
@@ -132,9 +134,18 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
 
-    const filteredOptions = options.filter(opt =>
-        (opt.label || opt).toString().toLowerCase().includes(searchTerm.toLowerCase())
-    );
+    const filteredOptions = options
+        .filter(opt =>
+            (opt.label || opt).toString().toLowerCase().includes(searchTerm.toLowerCase())
+        )
+        .sort((a, b) => {
+            if (!isMulti || !Array.isArray(value)) return 0;
+            const valA = a.value !== undefined ? a.value : a;
+            const valB = b.value !== undefined ? b.value : b;
+            const aSelected = value.includes(valA) ? 1 : 0;
+            const bSelected = value.includes(valB) ? 1 : 0;
+            return bSelected - aSelected;
+        });
 
     const selectedItems = isMulti && Array.isArray(value)
         ? value.map(v => {
@@ -205,41 +216,6 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                             autoFocus
                         />
                     </div>
-                    {isMulti && selectedItems.length > 0 && (
-                        <div className="p-2 border-b border-slate-200 bg-indigo-50/40 flex flex-col gap-1.5 max-h-28 overflow-y-auto shrink-0">
-                            <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-bold text-indigo-700 uppercase">
-                                    Selected ({selectedItems.length})
-                                </span>
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        onChange([]);
-                                    }}
-                                    className="text-[10px] font-bold text-rose-500 hover:text-rose-700 hover:underline"
-                                >
-                                    Clear all
-                                </button>
-                            </div>
-                            <div className="flex flex-wrap gap-1">
-                                {selectedItems.map(item => (
-                                    <span
-                                        key={item.value}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleSelect(item.value);
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-indigo-200 text-indigo-700 rounded-md text-[11px] font-semibold cursor-pointer hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 transition-colors max-w-full"
-                                        title={`Click to remove: ${item.label}`}
-                                    >
-                                        <span className="truncate">{item.label}</span>
-                                        <span className="text-[10px] shrink-0">✕</span>
-                                    </span>
-                                ))}
-                            </div>
-                        </div>
-                    )}
                     <div className="overflow-y-auto py-1">
                         {allowCustom && !isMulti && trimmedSearch && !exactMatchExists && (
                             <div
@@ -271,81 +247,6 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                             )
                         )}
                     </div>
-                </div>
-            )}
-        </div>
-    );
-});
-
-const ComboboxInput = React.forwardRef(({ options, value, onChange, placeholder, isError }, ref) => {
-    const [isOpen, setIsOpen] = useState(false);
-    const wrapperRef = useRef(null);
-
-    useEffect(() => {
-        const handleClickOutside = (event) => {
-            if (wrapperRef.current && !wrapperRef.current.contains(event.target)) {
-                setIsOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-
-    const filteredOptions = options.filter(opt =>
-        (opt.label || opt).toString().toLowerCase().includes(String(value || '').toLowerCase())
-    );
-
-    return (
-        <div ref={wrapperRef} className="relative w-full">
-            <div className="relative flex items-center">
-                <input
-                    ref={ref}
-                    type="text"
-                    value={value}
-                    onChange={e => {
-                        onChange(e.target.value);
-                        if (options.length > 0) setIsOpen(true);
-                    }}
-                    onFocus={() => {
-                        if (options.length > 0) setIsOpen(true);
-                    }}
-                    placeholder={placeholder}
-                    className={`w-full h-[38px] pl-3 ${options.length > 0 ? 'pr-8' : 'pr-3'} bg-white border rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${isError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
-                />
-                {options.length > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => setIsOpen(!isOpen)}
-                        className="absolute right-2.5 text-slate-400 hover:text-slate-600 text-[10px] p-1"
-                        tabIndex={-1}
-                    >
-                        ▼
-                    </button>
-                )}
-            </div>
-            {isOpen && options.length > 0 && (
-                <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto py-1">
-                    {filteredOptions.length > 0 ? filteredOptions.map((opt, i) => {
-                        const val = opt.value !== undefined ? opt.value : opt;
-                        const lbl = opt.label !== undefined ? opt.label : opt;
-                        const isSelected = String(value) === String(val);
-                        return (
-                            <div
-                                key={i}
-                                className={`px-3 py-2 text-xs font-medium hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer transition-colors border-b border-slate-50 last:border-0 truncate ${isSelected ? 'bg-indigo-50/60 text-indigo-700 font-semibold' : 'text-slate-700'}`}
-                                onClick={() => {
-                                    onChange(String(val));
-                                    setIsOpen(false);
-                                }}
-                            >
-                                {lbl}
-                            </div>
-                        );
-                    }) : (
-                        <div className="px-3 py-2.5 text-xs text-slate-400 text-center font-medium">
-                            Using custom Board ID: <strong className="text-slate-700">{value}</strong>
-                        </div>
-                    )}
                 </div>
             )}
         </div>
@@ -583,7 +484,7 @@ export default function App() {
             const next = { ...prev };
             formatted.forEach(t => {
                 if (next[t] === undefined) {
-                    next[t] = ['Bug', 'Bug/Defect', 'Improvement', 'Question', 'Sub-task'].includes(t);
+                    next[t] = false;
                 }
             });
             return next;
@@ -599,7 +500,7 @@ export default function App() {
         setCheckedPrioritiesMap(prev => {
             const next = { ...prev };
             formatted.forEach(p => {
-                if (next[p] === undefined) next[p] = true;
+                if (next[p] === undefined) next[p] = false;
             });
             return next;
         });
@@ -615,38 +516,17 @@ export default function App() {
             return Array.from(new Set([...existingClean, ...formattedNew]));
         });
 
-        setCheckedJiraB(prev => {
+        const initFalse = (prev) => {
             const next = { ...prev };
             formattedNew.forEach(s => {
-                if (next[s] === undefined) {
-                    const cleanS = s.replace(/[^A-Z0-9]/g, '');
-                    next[s] = ['TODO', 'INPROGRESS', 'FIXEDDONE', 'FIXDONE', 'RESOLVED', 'CLOSED'].includes(cleanS);
-                }
+                if (next[s] === undefined) next[s] = false;
             });
             return next;
-        });
+        };
 
-        setCheckedJiraUnverified(prev => {
-            const next = { ...prev };
-            formattedNew.forEach(s => {
-                if (next[s] === undefined) {
-                    const cleanS = s.replace(/[^A-Z0-9]/g, '');
-                    next[s] = ['DEPLOYED', 'INTESTING'].includes(cleanS);
-                }
-            });
-            return next;
-        });
-
-        setCheckedJiraPending(prev => {
-            const next = { ...prev };
-            formattedNew.forEach(s => {
-                if (next[s] === undefined) {
-                    const cleanS = s.replace(/[^A-Z0-9]/g, '');
-                    next[s] = ['PENDING', 'WAITFOR', 'WAITING'].some(p => cleanS.includes(p));
-                }
-            });
-            return next;
-        });
+        setCheckedJiraB(initFalse);
+        setCheckedJiraUnverified(initFalse);
+        setCheckedJiraPending(initFalse);
     };
 
     const registerTags = (newTags) => {
@@ -662,7 +542,7 @@ export default function App() {
         setCheckedJiraTagsMap(prev => {
             const next = { ...prev };
             formatted.forEach(t => {
-                if (next[t] === undefined) next[t] = true;
+                if (next[t] === undefined) next[t] = false;
             });
             return next;
         });
@@ -784,14 +664,16 @@ export default function App() {
                 }));
                 setEpicTasksList(tasks);
 
-                const qcBugTasks = tasks.filter(t => t.summary.toLowerCase().includes('[qc] bugs list') || t.summary.toLowerCase().includes('bugs list'));
+                const qcBugTasks = tasks.filter(t => {
+                    const s = t.summary.toLowerCase();
+                    return s.includes('[qc] bug list') || s.includes('[qc] bugs list');
+                });
                 if (qcBugTasks.length > 0) {
                     const keys = qcBugTasks.map(t => t.value);
                     setSelectedTaskKey(keys);
                     syncSubTaskMetadata(keys);
-                } else if (tasks.length > 0) {
-                    setSelectedTaskKey([tasks[0].value]);
-                    syncSubTaskMetadata([tasks[0].value]);
+                } else {
+                    setSelectedTaskKey([]);
                 }
                 hideLoadingToast();
                 showToast("Loaded tasks for Epic successfully!", 'success');
@@ -830,7 +712,9 @@ export default function App() {
                 if (state.chkCustomIframe !== undefined) setChkCustomIframe(state.chkCustomIframe);
                 if (state.linkShared) setLinkShared(state.linkShared);
                 if (state.linkPreprod) setLinkPreprod(state.linkPreprod);
-                if (Array.isArray(state.scopesList)) setScopesList(state.scopesList);
+                if (Array.isArray(state.scopesList)) {
+                    setScopesList(Array.from(new Set([...DEFAULT_SCOPES, ...state.scopesList.map(s => s.trim()).filter(Boolean)])));
+                }
                 if (state.checkedScopes) setCheckedScopesMap(state.checkedScopes);
                 
                 if (Array.isArray(state.jiraIssueTypesList)) setJiraIssueTypesList(state.jiraIssueTypesList);
@@ -847,8 +731,6 @@ export default function App() {
                 if (Array.isArray(state.jiraParents)) setJiraParents(state.jiraParents);
                 if (state.selectedParent) setSelectedParent(state.selectedParent);
                 if (Array.isArray(state.availableSheetTabs)) setAvailableSheetTabs(state.availableSheetTabs);
-                if (state.selectedEpicKey) setSelectedEpicKey(Array.isArray(state.selectedEpicKey) ? state.selectedEpicKey : [state.selectedEpicKey].filter(Boolean));
-                if (state.selectedTaskKey) setSelectedTaskKey(Array.isArray(state.selectedTaskKey) ? state.selectedTaskKey : [state.selectedTaskKey].filter(Boolean));
                 if (state.selectedBoardId) setSelectedBoardId(state.selectedBoardId);
             } catch (e) { }
         } else {
@@ -919,7 +801,6 @@ export default function App() {
             checkedJiraStatuses_Unverified: checkedJiraUnverified, checkedJiraStatuses_Pending: checkedJiraPending,
             jiraParents, selectedParent,
             jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
-            selectedEpicKey, selectedTaskKey,
             selectedBoardId 
         };
         localStorage.setItem('last_session_state', JSON.stringify(config));
@@ -929,7 +810,7 @@ export default function App() {
         scopesList, checkedScopesMap, jiraIssueTypesList, checkedIssueTypesMap, jiraStatuses, checkedJiraB, checkedJiraUnverified, checkedJiraPending,
         jiraParents, selectedParent,
         jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
-        selectedEpicKey, selectedTaskKey, selectedBoardId
+        selectedBoardId
     ]);
 
     useEffect(() => {
@@ -2004,7 +1885,8 @@ export default function App() {
                     ['DONE', 'IN PROGRESS', 'REMAINS'].forEach(statusKey => {
                         let groupPercent = statusKey === 'DONE' ? doneHeaderPercent : (statusKey === 'IN PROGRESS' ? inProgressHeaderPercent : remainingHeaderPercent);
                         if (groupPercent !== '0.00%' && groupPercent !== '0%' && groupPercent !== '0.0%' && parseFloat(groupPercent) !== 0) {
-                            finalReport += `- ${statusKey}: ${groupPercent}\n`;
+                            const displayLabel = statusKey === 'DONE' ? 'PASSED' : statusKey;
+finalReport += `- ${displayLabel}: ${groupPercent}\n`;
                             let linesForSection = globalMergedLines
                                 .filter(l => l.statusKey === statusKey)
                                 .sort((a, b) => a.rowOriginalIndex - b.rowOriginalIndex);
@@ -2559,24 +2441,24 @@ export default function App() {
                                 <div className="flex gap-2">
                                     <div className="flex-1 min-w-0">
                                         <SearchableDropdown 
-    ref={projectKeyRef}
-    options={availableProjects} 
-    value={sheetName} 
-    onChange={val => {
-        if (val !== sheetName) {
-            setSelectedEpicKey([]);
-            setEpicOptions([]);
-            setSelectedTaskKey([]);
-            setEpicTasksList([]);
-            setSelectedParent('All');
-            setJiraParents([]);
-        }
-        setSheetName(val);
-        setFormErrors(prev => prev.filter(err => err !== "Project Key"));
-    }} 
-    placeholder="Select Project Key (e.g. STR)..."
-    isError={formErrors.includes("Project Key")}
-/>
+                                            ref={projectKeyRef}
+                                            options={availableProjects} 
+                                            value={sheetName} 
+                                            onChange={val => {
+                                                if (val !== sheetName) {
+                                                    setSelectedEpicKey([]);
+                                                    setEpicOptions([]);
+                                                    setSelectedTaskKey([]);
+                                                    setEpicTasksList([]);
+                                                    setSelectedParent('All');
+                                                    setJiraParents([]);
+                                                }
+                                                setSheetName(val);
+                                                setFormErrors(prev => prev.filter(err => err !== "Project Key"));
+                                            }} 
+                                            placeholder="Select Project Key (e.g. STR)..."
+                                            isError={formErrors.includes("Project Key")}
+                                        />
                                     </div>
                                     <button type="button" onClick={handleLoadStatuses} className="px-3 h-[38px] bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all flex items-center gap-1 shrink-0">
                                         <span>↻ Sync</span>
@@ -2585,19 +2467,40 @@ export default function App() {
                             </div>
 
                             <div className="flex flex-col gap-1.5">
-    <label className="text-xs font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
-    <ComboboxInput
-        ref={boardIdRef}
-        options={boardOptions}
-        value={selectedBoardId}
-        onChange={val => {
-            setSelectedBoardId(val);
-            setFormErrors(prev => prev.filter(err => err !== "Board ID"));
-        }}
-        placeholder="Type or select Board ID..."
-        isError={formErrors.includes("Board ID")}
-    />
-</div>
+                                <label className="text-xs font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
+                                <div className="flex gap-2">
+                                    <input
+                                        ref={boardIdRef}
+                                        type="text"
+                                        value={selectedBoardId}
+                                        onChange={e => {
+                                            setSelectedBoardId(e.target.value);
+                                            setFormErrors(prev => prev.filter(err => err !== "Board ID"));
+                                        }}
+                                        placeholder="Type Board ID..."
+                                        className={`flex-1 min-w-0 h-[38px] px-3 bg-white border rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Board ID") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
+                                    />
+                                    {boardOptions.length > 0 && (
+                                        <select
+                                            value={boardOptions.some(b => b.value === String(selectedBoardId)) ? String(selectedBoardId) : ''}
+                                            onChange={e => {
+                                                if (e.target.value) {
+                                                    setSelectedBoardId(e.target.value);
+                                                    setFormErrors(prev => prev.filter(err => err !== "Board ID"));
+                                                }
+                                            }}
+                                            className="w-1/2 h-[38px] px-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600 cursor-pointer"
+                                        >
+                                            <option value="">Select Board...</option>
+                                            {boardOptions.map(opt => (
+                                                <option key={opt.value} value={opt.value}>
+                                                    {opt.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                </div>
+                            </div>
 
                             {activeTabMode === 'hierarchy' ? (
                                 <div className="flex flex-col gap-3 p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-100">
@@ -2628,7 +2531,7 @@ export default function App() {
                                                 setSelectedTaskKey(val);
                                                 syncSubTaskMetadata(val);
                                             }}
-                                            placeholder={isLoadingTasks ? "Loading tasks..." : "Select Task (Default [QC] Bugs List)..."}
+                                            placeholder={isLoadingTasks ? "Loading tasks..." : "Select Task (Default [QC] Bug List)..."}
                                             isError={formErrors.includes("Target Task / [QC] Bugs List")}
                                         />
                                     </div>
