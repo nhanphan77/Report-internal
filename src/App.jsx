@@ -9,11 +9,20 @@ const DEFAULT_SCOPES = [
     "Interruption", "Sound", "Tutorial/Trial", "Compatibility",
     "OBF", "Performance", "Betfail", "Ban & Maintainance",
     "Common Behaviour", "Betting History Auto Delete",
-    "UAT", "UAT/Happy case", "Symbol mapping",
+    "UAT", "UAT/Happy case", "Symbol mapping", "Adhoc",
     "Regression Test", "Check Feedback", "Crosscheck"
 ];
 
 const cleanStatusName = (s) => (s || '').trim().replace(/\s+/g, ' ').toUpperCase();
+
+const normalizeReportTag = (tag) => {
+    const upper = (tag || 'OTHERS').trim().toUpperCase();
+    const compact = upper.replace(/\s+/g, '');
+    if (['DEMO', 'TRIAL', 'DEMO&TRIAL'].includes(compact)) {
+        return 'Demo&Trial';
+    }
+    return upper;
+};
 
 const formatColumnList = (cols) => {
     if (!cols || cols.length === 0) return '';
@@ -731,6 +740,10 @@ export default function App() {
                 if (Array.isArray(state.jiraParents)) setJiraParents(state.jiraParents);
                 if (state.selectedParent) setSelectedParent(state.selectedParent);
                 if (Array.isArray(state.availableSheetTabs)) setAvailableSheetTabs(state.availableSheetTabs);
+                if (Array.isArray(state.epicOptions)) setEpicOptions(state.epicOptions);
+                if (Array.isArray(state.epicTasksList)) setEpicTasksList(state.epicTasksList);
+                if (state.selectedEpicKey) setSelectedEpicKey(Array.isArray(state.selectedEpicKey) ? state.selectedEpicKey : [state.selectedEpicKey].filter(Boolean));
+                if (state.selectedTaskKey) setSelectedTaskKey(Array.isArray(state.selectedTaskKey) ? state.selectedTaskKey : [state.selectedTaskKey].filter(Boolean));
                 if (state.selectedBoardId) setSelectedBoardId(state.selectedBoardId);
             } catch (e) { }
         } else {
@@ -801,6 +814,7 @@ export default function App() {
             checkedJiraStatuses_Unverified: checkedJiraUnverified, checkedJiraStatuses_Pending: checkedJiraPending,
             jiraParents, selectedParent,
             jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
+            epicOptions, epicTasksList, selectedEpicKey, selectedTaskKey,
             selectedBoardId
         };
         localStorage.setItem('last_session_state', JSON.stringify(config));
@@ -810,6 +824,7 @@ export default function App() {
         scopesList, checkedScopesMap, jiraIssueTypesList, checkedIssueTypesMap, jiraStatuses, checkedJiraB, checkedJiraUnverified, checkedJiraPending,
         jiraParents, selectedParent,
         jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
+        epicOptions, epicTasksList, selectedEpicKey, selectedTaskKey,
         selectedBoardId
     ]);
 
@@ -1102,12 +1117,13 @@ export default function App() {
                     const colG = row[6] ? row[6].toString().trim() : '';
 
                     if (colA && colB && colG) {
+                        const isAdhoc = colA.toLowerCase().replace(/[^a-z0-9]/g, '') === 'adhoc';
                         const colGLower = colG.toLowerCase();
                         const colGNormalized = colGLower.replace(/\s+/g, '');
                         const isFailed = colGLower.includes('fail');
                         const isInProgress = colGNormalized.includes('inprogress');
 
-                        if (isFailed || isInProgress) {
+                        if ((isFailed || isInProgress) && !isAdhoc) {
                             if (colE && !colE.includes('%') && !isNaN(colE)) colE = ((parseFloat(colE) * 100).toFixed(2) + '%').replace('.00%', '%');
                             else if (!colE) colE = '0%';
                             else colE = colE.replace('.00%', '%');
@@ -1614,6 +1630,7 @@ export default function App() {
                             const colH = row[7] ? row[7].toString().trim() : '';
 
                             if (colA && colB && colG) {
+                                const isAdhoc = colA.toLowerCase().replace(/[^a-z0-9]/g, '') === 'adhoc';
                                 let statusKey = colG.toUpperCase();
                                 if (statusKey === 'REMAINING') statusKey = 'REMAINS';
 
@@ -1633,7 +1650,7 @@ export default function App() {
                                 else if (!colE) colE = '0%';
                                 else colE = colE.replace('.00%', '%');
 
-                                if (isStatusFailed || isStatusInProgress) {
+                                if ((isStatusFailed || isStatusInProgress) && !isAdhoc) {
                                     detectedInProgressTcs.push({
                                         id: `${tabName}_${i}`,
                                         name: colA,
@@ -1644,10 +1661,10 @@ export default function App() {
                                     });
                                 }
 
-                                if (statusKey === 'REMAINS' && colE !== '100%') {
+                                if (!isAdhoc && statusKey === 'REMAINS' && colE !== '100%') {
                                     sheetValidationErrors.push(`- [${colA}]: Is in REMAINS but % Remaining = ${colE} (Must be 100%)`);
                                 }
-                                if (statusKey === 'DONE' && colE !== '0%') {
+                                if (!isAdhoc && statusKey === 'DONE' && colE !== '0%') {
                                     sheetValidationErrors.push(`- [${colA}]: Is in DONE but % Remaining = ${colE} (Must be 0%)`);
                                 }
 
@@ -1655,7 +1672,9 @@ export default function App() {
                                 let displayRemaining = colE;
 
                                 if (statusKey === 'IN PROGRESS') {
-                                    if (isStatusFailed) {
+                                    if (isAdhoc && isStatusFailed) {
+                                        displayRemaining = 'Failed';
+                                    } else if (isStatusFailed) {
                                         if (!hasRemainingPercent) continue;
                                         displayRemaining = `${colE} Failed`;
                                     } else if (isStatusInProgress && hasRemainingPercent) {
@@ -2037,6 +2056,7 @@ export default function App() {
                 let buildStatusCount = 0;
                 let issueTypeCounts = {};
                 let issueTypePriorityMap = {};
+                let hasOthersBug = false;
 
                 jiraIssues.forEach(issue => {
                     let statusName = cleanStatusName(issue.fields.status?.name);
@@ -2081,6 +2101,12 @@ export default function App() {
                         let isBugLike = issueTypeName.includes('BUG') || issueTypeName.includes('DEFECT') || issueTypeName === 'SUB-TASK';
                         let groupKey = isBugLike ? 'BUG' : issueTypeName;
 
+                        if (tag === 'OTHERS') {
+                            hasOthersBug = true;
+                        }
+
+                        const reportTag = groupKey === 'BUG' ? normalizeReportTag(tag) : tag;
+
                         if (!issueTypeCounts[groupKey]) issueTypeCounts[groupKey] = 0;
                         issueTypeCounts[groupKey]++;
 
@@ -2089,9 +2115,9 @@ export default function App() {
                         issueTypePriorityMap[groupKey][pName]++;
 
                         if (!typeContainers[groupKey]) typeContainers[groupKey] = {};
-                        if (!typeContainers[groupKey][tag]) typeContainers[groupKey][tag] = {};
-                        if (!typeContainers[groupKey][tag][pName]) typeContainers[groupKey][tag][pName] = [];
-                        typeContainers[groupKey][tag][pName].push({ key: issue.key, summary: summary.replace(/\[.*?\]/g, '').trim() });
+                        if (!typeContainers[groupKey][reportTag]) typeContainers[groupKey][reportTag] = {};
+                        if (!typeContainers[groupKey][reportTag][pName]) typeContainers[groupKey][reportTag][pName] = [];
+                        typeContainers[groupKey][reportTag][pName].push({ key: issue.key, summary: summary.replace(/\[.*?\]/g, '').trim() });
                     }
                 });
 
@@ -2122,6 +2148,15 @@ export default function App() {
                 let scopeText = selectedScopes.join(', ') || 'Logic UI, Interruption, Promotion, Sound, UI, Tutorial/Trial, Compatibility';
                 let summarySection = `\`\`\`\n——————————————————\nA. [SUMMARY]\n- Scope of testing: ${scopeText}.\n- Testing Status: ${testingStatus || 'In-testing'}\n- Build status: ${calculatedTicketStr} / Total: ${totalBoardTickets} ${totalNoun}\n`;
                 finalReport = summarySection + finalReport;
+
+                if (hasOthersBug && !/^\s*\+\s*Adhoc:\s*Failed/im.test(finalReport)) {
+                    if (finalReport.includes('- IN PROGRESS:')) {
+                        finalReport = finalReport.replace(/(- IN PROGRESS:[^\n]*\n)/, '$1  + Adhoc: Failed\n');
+                    } else {
+                        finalReport += `- IN PROGRESS:\n  + Adhoc: Failed\n`;
+                    }
+                }
+
                 const romanize = (num) => {
                     const lookup = { M: 1000, CM: 900, d: 500, CD: 400, C: 100, XC: 90, L: 50, XL: 40, X: 10, IX: 9, V: 5, IV: 4, I: 1 };
                     let roman = '';
