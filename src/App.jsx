@@ -13,6 +13,8 @@ const DEFAULT_SCOPES = [
     "Regression Test", "Check Feedback", "Crosscheck"
 ];
 
+const sortScopes = (list) => [...list].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+
 const cleanStatusName = (s) => (s || '').trim().replace(/\s+/g, ' ').toUpperCase();
 
 const normalizeReportTag = (tag) => {
@@ -317,7 +319,7 @@ export default function App() {
     const [customNotesData, setCustomNotesData] = useState([]);
     const [customIframesData, setCustomIframesData] = useState('');
 
-    const [scopesList, setScopesList] = useState([...DEFAULT_SCOPES]);
+    const [scopesList, setScopesList] = useState(() => sortScopes(DEFAULT_SCOPES));
     const [checkedScopesMap, setCheckedScopesMap] = useState({});
     const [newScopeInput, setNewScopeInput] = useState('');
 
@@ -722,7 +724,7 @@ export default function App() {
                 if (state.linkShared) setLinkShared(state.linkShared);
                 if (state.linkPreprod) setLinkPreprod(state.linkPreprod);
                 if (Array.isArray(state.scopesList)) {
-                    setScopesList(Array.from(new Set([...DEFAULT_SCOPES, ...state.scopesList.map(s => s.trim()).filter(Boolean)])));
+                    setScopesList(sortScopes(Array.from(new Set([...DEFAULT_SCOPES, ...state.scopesList.map(s => s.trim()).filter(Boolean)]))));
                 }
                 if (state.checkedScopes) setCheckedScopesMap(state.checkedScopes);
 
@@ -1463,7 +1465,7 @@ export default function App() {
     const handleAddScope = () => {
         const val = newScopeInput.trim();
         if (val && !scopesList.includes(val)) {
-            setScopesList(prev => [...prev, val]);
+            setScopesList(prev => sortScopes([...prev, val]));
             setCheckedScopesMap(prev => ({ ...prev, [val]: true }));
             setNewScopeInput('');
         }
