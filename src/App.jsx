@@ -1464,7 +1464,7 @@ export default function App() {
 
     const handleAddScope = () => {
         const val = newScopeInput.trim();
-        if (val && !scopesList.includes(val)) {
+        if (val && !scopesList.some(s => s.toLowerCase() === val.toLowerCase())) {
             setScopesList(prev => sortScopes([...prev, val]));
             setCheckedScopesMap(prev => ({ ...prev, [val]: true }));
             setNewScopeInput('');
@@ -2383,6 +2383,12 @@ export default function App() {
 
     const statusPillList = Array.from(new Set(jiraStatuses.map(cleanStatusName)));
     const selectedScopesCount = scopesList.filter(s => !!checkedScopesMap[s]).length;
+    const trimmedScopeInput = newScopeInput.trim();
+    const scopeExists = scopesList.some(s => s.toLowerCase() === trimmedScopeInput.toLowerCase());
+    const canAddScope = Boolean(trimmedScopeInput) && !scopeExists;
+    const filteredScopesList = trimmedScopeInput
+        ? scopesList.filter(s => s.toLowerCase().includes(trimmedScopeInput.toLowerCase()))
+        : scopesList;
     const activeStatusCount = statusPillList.filter(s => !!checkedJiraB[s]).length;
     const activeIssueTypesCount = jiraIssueTypesList.filter(t => !!checkedIssueTypesMap[t]).length;
     const activePrioritiesCount = jiraPrioritiesList.filter(p => !!checkedPrioritiesMap[p]).length;
@@ -2898,25 +2904,59 @@ export default function App() {
                             </div>
 
                             <div className="flex gap-2">
-                                <input type="text" value={newScopeInput} onChange={e => setNewScopeInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleAddScope()} placeholder="Add custom scope..." className="flex-1 h-9 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600" />
-                                <button type="button" onClick={handleAddScope} className="px-3 h-9 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl border border-slate-300 transition-all shrink-0">+ Add</button>
+                                <div className="relative flex-1 min-w-0">
+                                    <input
+                                        type="text"
+                                        value={newScopeInput}
+                                        onChange={e => setNewScopeInput(e.target.value)}
+                                        onKeyDown={e => e.key === 'Enter' && canAddScope && handleAddScope()}
+                                        placeholder="Search or add custom scope..."
+                                        className="w-full h-9 pl-3 pr-7 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600"
+                                    />
+                                    {newScopeInput && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setNewScopeInput('')}
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-[11px]"
+                                        >
+                                            ✕
+                                        </button>
+                                    )}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleAddScope}
+                                    disabled={!canAddScope}
+                                    className={`px-3 h-9 text-xs font-bold rounded-xl border transition-all shrink-0 ${canAddScope ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-sm' : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'}`}
+                                >
+                                    + Add
+                                </button>
                             </div>
 
-                            <div className="flex flex-wrap gap-1.5 max-h-[180px] overflow-y-auto pr-1">
-                                {scopesList.map(scope => {
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {filteredScopesList.length > 0 ? filteredScopesList.map(scope => {
                                     const isChecked = !!checkedScopesMap[scope];
                                     return (
-                                        <div key={scope} className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-400 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'}`}>
-                                            <span onClick={() => setCheckedScopesMap(p => ({ ...p, [scope]: !isChecked }))} className="flex items-center gap-1.5">
-                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                <span>{scope}</span>
+                                        <div
+                                            key={scope}
+                                            title={scope}
+                                            onClick={() => setCheckedScopesMap(p => ({ ...p, [scope]: !isChecked }))}
+                                            className={`group flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-all min-w-0 ${isChecked ? 'bg-indigo-50 border-indigo-400 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'}`}
+                                        >
+                                            <span className="flex items-center gap-1.5 min-w-0">
+                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                <span className="truncate">{scope}</span>
                                             </span>
                                             {!DEFAULT_SCOPES.includes(scope) && (
-                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleDeleteScope(scope); }} className="text-slate-400 hover:text-rose-500 ml-0.5">✕</button>
+                                                <button type="button" onClick={(e) => { e.stopPropagation(); handleDeleteScope(scope); }} className="text-slate-400 hover:text-rose-500 shrink-0">✕</button>
                                             )}
                                         </div>
                                     );
-                                })}
+                                }) : (
+                                    <div className="col-span-2 py-3 text-center text-[11px] text-slate-400 italic bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                                        No matching scope found. Click <strong>+ Add</strong> to create &quot;{trimmedScopeInput}&quot;.
+                                    </div>
+                                )}
                             </div>
                         </div>
 
