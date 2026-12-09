@@ -201,7 +201,7 @@ const saveTcMappingToCache = (projectKey, tcName, fileId, tabName) => {
     localStorage.setItem('tc_mapping_cache', JSON.stringify(cache));
 };
 
-const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeholder, isError, isMulti = false, allowCustom = false }, ref) => {
+const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeholder, isError, isMulti = false, allowCustom = false, wrapText = false }, ref) => {
     const [isOpen, setIsOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const wrapperRef = useRef(null);
@@ -274,11 +274,12 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
             <div
                 ref={ref}
                 tabIndex={0}
-                className={`min-h-[38px] px-3 py-2 bg-white border rounded-xl text-xs font-medium flex items-center justify-between cursor-pointer transition-all ${hasValue ? 'text-slate-900 font-semibold' : 'text-slate-400'} ${isError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none'}`}
+                title={String(displayLabel)}
+                className={`min-h-[38px] px-3 py-2 bg-white border rounded-xl text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-all ${hasValue ? 'text-slate-900 font-semibold' : 'text-slate-400'} ${isError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none'}`}
                 onClick={() => { setIsOpen(!isOpen); setSearchTerm(''); }}
             >
-                <span className="truncate">{displayLabel}</span>
-                <span className="text-slate-400 ml-2 text-[10px] shrink-0">▼</span>
+                <span className={wrapText ? 'whitespace-normal break-words leading-snug text-left' : 'truncate'}>{displayLabel}</span>
+                <span className="text-slate-400 text-[10px] shrink-0">▼</span>
             </div>
             {isOpen && (
                 <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-72 flex flex-col overflow-hidden">
@@ -314,13 +315,14 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                             return (
                                 <div
                                     key={i}
+                                    title={String(lbl)}
                                     className={`px-3 py-2 text-xs font-medium hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer transition-colors border-b border-slate-50 last:border-0 flex items-center gap-2 ${isSelected ? 'bg-indigo-50/60 text-indigo-700 font-semibold' : 'text-slate-700'}`}
                                     onClick={() => handleSelect(val)}
                                 >
                                     {isMulti && (
-                                        <input type="checkbox" checked={isSelected} readOnly className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                                        <input type="checkbox" checked={isSelected} readOnly className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0" />
                                     )}
-                                    <span className="truncate">{lbl}</span>
+                                    <span className={wrapText ? 'whitespace-normal break-words leading-snug' : 'truncate'}>{lbl}</span>
                                 </div>
                             );
                         }) : (
@@ -366,6 +368,7 @@ export default function App() {
     const [googleToken, setGoogleToken] = useState(() => localStorage.getItem('google_access_token') || null);
 
     const [authTrigger, setAuthTrigger] = useState(0);
+    const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
 
     const [sheetName, setSheetName] = useState('');
     const [sheetTabName, setSheetTabName] = useState([]);
@@ -445,9 +448,20 @@ export default function App() {
     const sheetTabNameRef = useRef(null);
     const boardIdRef = useRef(null);
     const reportNameRef = useRef(null);
+    const workspaceDropdownRef = useRef(null);
 
     const syncTimeoutRef = useRef(null);
     const isGeneratingRef = useRef(false);
+
+    useEffect(() => {
+        const handleClickOutsideWorkspace = (event) => {
+            if (workspaceDropdownRef.current && !workspaceDropdownRef.current.contains(event.target)) {
+                setIsWorkspaceOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutsideWorkspace);
+        return () => document.removeEventListener('mousedown', handleClickOutsideWorkspace);
+    }, []);
 
     useEffect(() => {
         isGeneratingRef.current = isGenerating;
@@ -533,6 +547,7 @@ export default function App() {
         setJiraRefreshToken(null);
         setJiraCloudId(null);
         setAvailableProjects([]);
+        setAvailableBoards([]);
         setJiraParents([]);
         setEpicOptions([]);
         setEpicTasksList([]);
@@ -547,6 +562,7 @@ export default function App() {
         setJiraTagsList([]);
         setCheckedJiraTagsMap({});
         setScannedJiraIssues([]);
+        setIsWorkspaceOpen(false);
         showToast("Disconnected Jira.", 'success');
     };
 
@@ -913,12 +929,34 @@ export default function App() {
                     if (!resourcesRes.ok) throw new Error('Failed to fetch accessible resources');
                     const resourcesData = await resourcesRes.json();
 
+                    let prevWorkspaces = [];
+                    try {
+                        prevWorkspaces = JSON.parse(localStorage.getItem('jira_workspaces') || '[]');
+                    } catch { }
+                    const prevIds = new Set(prevWorkspaces.map(w => w.id));
+                    const lastCloudId = localStorage.getItem('last_jira_cloud_id');
+
                     setWorkspaces(resourcesData);
                     localStorage.setItem('jira_workspaces', JSON.stringify(resourcesData));
 
                     if (resourcesData.length > 0) {
-                        setJiraCloudId(resourcesData[0].id);
-                        localStorage.setItem('jira_cloud_id', resourcesData[0].id);
+                        let chosenWorkspace = null;
+                        if (resourcesData.length === 1) {
+                            chosenWorkspace = resourcesData[0];
+                        } else {
+                            const newlyAdded = resourcesData.find(w => !prevIds.has(w.id));
+                            if (newlyAdded) {
+                                chosenWorkspace = newlyAdded;
+                            } else if (lastCloudId && resourcesData.some(w => w.id === lastCloudId)) {
+                                chosenWorkspace = resourcesData.find(w => w.id === lastCloudId);
+                            } else {
+                                const withBoardScope = resourcesData.find(w => Array.isArray(w.scopes) && w.scopes.includes('read:board-scope:jira-software'));
+                                chosenWorkspace = withBoardScope || resourcesData[0];
+                            }
+                        }
+                        setJiraCloudId(chosenWorkspace.id);
+                        localStorage.setItem('jira_cloud_id', chosenWorkspace.id);
+                        localStorage.setItem('last_jira_cloud_id', chosenWorkspace.id);
                     }
 
                     setJiraToken(data.access_token);
@@ -1452,6 +1490,8 @@ export default function App() {
                             const fetchedBoards = bData.values.map(b => ({ id: b.id, name: b.name }));
                             setAvailableBoards(fetchedBoards);
                             setSelectedBoardId(String(fetchedBoards[0].id));
+                        } else {
+                            setAvailableBoards([]);
                         }
                     }
                 } catch (e) {
@@ -1662,6 +1702,28 @@ export default function App() {
             delete next[scope];
             return next;
         });
+    };
+
+    const handleWorkspaceSwitch = (newCloudId) => {
+        setIsWorkspaceOpen(false);
+        if (newCloudId === jiraCloudId) return;
+        setJiraCloudId(newCloudId);
+        localStorage.setItem('jira_cloud_id', newCloudId);
+        localStorage.setItem('last_jira_cloud_id', newCloudId);
+        setAvailableProjects([]);
+        setAvailableBoards([]);
+        setSelectedBoardId('');
+        setEpicOptions([]);
+        setEpicTasksList([]);
+        setSelectedEpicKey([]);
+        setSelectedTaskKey([]);
+        setJiraStatuses([]);
+        setJiraPrioritiesList([]);
+        setJiraIssueTypesList([]);
+        setJiraTagsList([]);
+        setScannedJiraIssues([]);
+        setAuthTrigger(prev => prev + 1);
+        showToast("Switched Jira Workspace", 'success');
     };
 
     const handleGenerate = async () => {
@@ -2578,6 +2640,8 @@ export default function App() {
     const activePrioritiesCount = jiraPrioritiesList.filter(p => !!checkedPrioritiesMap[p]).length;
     const activeTagsCount = filteredJiraTagsList.filter(t => !!checkedJiraTagsMap[t]).length;
     const boardOptions = availableBoards.map(b => ({ value: String(b.id), label: `${b.name} (${b.id})` }));
+    const activeWorkspace = workspaces.find(ws => ws.id === jiraCloudId) || workspaces[0];
+    const activeWorkspaceLabel = activeWorkspace ? `${activeWorkspace.name} (${extractDomain(activeWorkspace.url)})` : 'Select Workspace';
 
     const handleSwitchMode = (mode) => {
         setActiveTabMode(mode);
@@ -2619,41 +2683,36 @@ export default function App() {
 
                     <div className="flex items-center gap-2.5">
                         {workspaces.length > 0 && jiraToken && (
-                            <div className="relative flex items-center group">
-                                <div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none">
-                                    <svg className="w-3.5 h-3.5 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
-                                </div>
-                                <select
-                                    value={jiraCloudId || ''}
-                                    onChange={e => {
-                                        const newCloudId = e.target.value;
-                                        setJiraCloudId(newCloudId);
-                                        localStorage.setItem('jira_cloud_id', newCloudId);
-                                        setAvailableProjects([]);
-                                        setEpicOptions([]);
-                                        setEpicTasksList([]);
-                                        setSelectedEpicKey([]);
-                                        setSelectedTaskKey([]);
-                                        setJiraStatuses([]);
-                                        setJiraPrioritiesList([]);
-                                        setJiraIssueTypesList([]);
-                                        setJiraTagsList([]);
-                                        setScannedJiraIssues([]);
-                                        setAuthTrigger(prev => prev + 1);
-                                        showToast("Switched Jira Workspace", 'success');
-                                    }}
-                                    className="h-9 pl-8 pr-8 bg-slate-50 hover:bg-indigo-50/50 border border-slate-200 hover:border-indigo-300 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer appearance-none transition-all"
-                                    style={{ WebkitAppearance: 'none', MozAppearance: 'none' }}
+                            <div ref={workspaceDropdownRef} className="relative">
+                                <button
+                                    type="button"
+                                    title={activeWorkspaceLabel}
+                                    onClick={() => setIsWorkspaceOpen(!isWorkspaceOpen)}
+                                    className="h-9 px-3 bg-slate-50 hover:bg-indigo-50/50 border border-slate-200 hover:border-indigo-300 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 flex items-center gap-2 transition-all max-w-[240px]"
                                 >
-                                    {workspaces.map(ws => (
-                                        <option key={ws.id} value={ws.id}>
-                                            {ws.name} ({extractDomain(ws.url)})
-                                        </option>
-                                    ))}
-                                </select>
-                                <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center pointer-events-none">
-                                    <svg className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4" /></svg>
-                                </div>
+                                    <svg className="w-3.5 h-3.5 text-indigo-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
+                                    <span className="truncate">{activeWorkspaceLabel}</span>
+                                    <svg className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${isWorkspaceOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" /></svg>
+                                </button>
+                                {isWorkspaceOpen && (
+                                    <div className="absolute right-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl py-1 z-50 overflow-hidden">
+                                        {workspaces.map(ws => {
+                                            const wsLabel = `${ws.name} (${extractDomain(ws.url)})`;
+                                            const isSelected = ws.id === jiraCloudId;
+                                            return (
+                                                <button
+                                                    key={ws.id}
+                                                    type="button"
+                                                    onClick={() => handleWorkspaceSwitch(ws.id)}
+                                                    className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${isSelected ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700 hover:bg-slate-50'}`}
+                                                >
+                                                    <span className="truncate">{wsLabel}</span>
+                                                    {isSelected && <span className="text-indigo-600 text-[11px] shrink-0">✓</span>}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
                         )}
 
@@ -2709,6 +2768,8 @@ export default function App() {
                                                     setEpicTasksList([]);
                                                     setSelectedParent('All');
                                                     setJiraParents([]);
+                                                    setAvailableBoards([]);
+                                                    setSelectedBoardId('');
                                                 }
                                                 setSheetName(val);
                                                 setFormErrors(prev => prev.filter(err => err !== "Project Key"));
@@ -2725,7 +2786,7 @@ export default function App() {
 
                             <div className="flex flex-col gap-1.5">
                                 <label className="text-xs font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
-                                <div className="flex gap-2">
+                                <div className="flex gap-2 items-center">
                                     <input
                                         ref={boardIdRef}
                                         type="text"
@@ -2734,28 +2795,23 @@ export default function App() {
                                             setSelectedBoardId(e.target.value);
                                             setFormErrors(prev => prev.filter(err => err !== "Board ID"));
                                         }}
-                                        placeholder="Type Board ID..."
-                                        className={`flex-1 min-w-0 h-[38px] px-3 bg-white border rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Board ID") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
+                                        placeholder="Board ID..."
+                                        className={`w-28 shrink-0 h-[38px] px-3 bg-white border rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Board ID") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
                                     />
-                                    {boardOptions.length > 0 && (
-                                        <select
+                                    <div className="flex-1 min-w-0">
+                                        <SearchableDropdown
+                                            options={boardOptions}
                                             value={boardOptions.some(b => b.value === String(selectedBoardId)) ? String(selectedBoardId) : ''}
-                                            onChange={e => {
-                                                if (e.target.value) {
-                                                    setSelectedBoardId(e.target.value);
+                                            onChange={val => {
+                                                if (val) {
+                                                    setSelectedBoardId(val);
                                                     setFormErrors(prev => prev.filter(err => err !== "Board ID"));
                                                 }
                                             }}
-                                            className="w-1/2 h-[38px] px-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600 cursor-pointer"
-                                        >
-                                            <option value="">Select Board...</option>
-                                            {boardOptions.map(opt => (
-                                                <option key={opt.value} value={opt.value}>
-                                                    {opt.label}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    )}
+                                            placeholder={boardOptions.length > 0 ? "Select Board..." : "Select Board (Sync Studio)..."}
+                                            isError={formErrors.includes("Board ID")}
+                                        />
+                                    </div>
                                 </div>
                             </div>
 
@@ -2866,7 +2922,7 @@ export default function App() {
                                                 return (
                                                     <div key={tc.id} className="p-2.5 bg-white border border-slate-200 rounded-xl flex flex-col gap-2">
                                                         <div className="flex items-center justify-between gap-2">
-                                                            <span className="text-xs font-bold text-slate-800 truncate" title={tc.name}>{tc.name}</span>
+                                                            <span className="text-xs font-bold text-slate-800 break-words leading-snug" title={tc.name}>{tc.name}</span>
                                                             <div className="flex items-center gap-1.5 shrink-0">
                                                                 <span className="text-[10px] font-bold text-slate-500">{tc.remaining}</span>
                                                                 <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${isFailed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
@@ -2874,19 +2930,27 @@ export default function App() {
                                                                 </span>
                                                             </div>
                                                         </div>
-                                                        <div className="grid grid-cols-2 gap-2">
-                                                            <SearchableDropdown
-                                                                options={fileOptions}
-                                                                value={tc.selectedFileId}
-                                                                onChange={(val) => handleTcFileChange(idx, val)}
-                                                                placeholder="Select File..."
-                                                            />
-                                                            <SearchableDropdown
-                                                                options={tabOptions}
-                                                                value={tc.selectedTab}
-                                                                onChange={(val) => handleTcTabChange(idx, val)}
-                                                                placeholder={tc.selectedFileId ? "Select Tab..." : "File first..."}
-                                                            />
+                                                        <div className="flex flex-col gap-2">
+                                                            <div className="flex flex-col gap-1">
+                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">TC File</span>
+                                                                <SearchableDropdown
+                                                                    options={fileOptions}
+                                                                    value={tc.selectedFileId}
+                                                                    onChange={(val) => handleTcFileChange(idx, val)}
+                                                                    placeholder="Select File..."
+                                                                    wrapText={true}
+                                                                />
+                                                            </div>
+                                                            <div className="flex flex-col gap-1">
+                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Sheet Tab</span>
+                                                                <SearchableDropdown
+                                                                    options={tabOptions}
+                                                                    value={tc.selectedTab}
+                                                                    onChange={(val) => handleTcTabChange(idx, val)}
+                                                                    placeholder={tc.selectedFileId ? "Select Tab..." : "Select File first..."}
+                                                                    wrapText={true}
+                                                                />
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 );
