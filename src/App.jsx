@@ -3066,28 +3066,28 @@ export default function App() {
                                                                 </span>
                                                             </div>
                                                         </div>
-                                                        <div className="flex flex-col gap-1.5">
-                                                            <div className="flex flex-col gap-0.5">
-                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">TC File</span>
-                                                                <SearchableDropdown
-                                                                    options={fileOptions}
-                                                                    value={tc.selectedFileId}
-                                                                    onChange={(val) => handleTcFileChange(idx, val)}
-                                                                    placeholder="Select File..."
-                                                                    wrapText={true}
-                                                                />
-                                                            </div>
-                                                            <div className="flex flex-col gap-0.5">
-                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Sheet Tab</span>
-                                                                <SearchableDropdown
-                                                                    options={tabOptions}
-                                                                    value={tc.selectedTab}
-                                                                    onChange={(val) => handleTcTabChange(idx, val)}
-                                                                    placeholder={tc.selectedFileId ? "Select Tab..." : "Select File first..."}
-                                                                    wrapText={true}
-                                                                />
-                                                            </div>
-                                                        </div>
+                                                        <div className="grid grid-cols-3 gap-1.5 items-start">
+    <div className="col-span-2 flex flex-col gap-0.5 min-w-0">
+        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">TC File</span>
+        <SearchableDropdown
+            options={fileOptions}
+            value={tc.selectedFileId}
+            onChange={(val) => handleTcFileChange(idx, val)}
+            placeholder="Select File..."
+            wrapText={true}
+        />
+    </div>
+    <div className="col-span-1 flex flex-col gap-0.5 min-w-0">
+        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Sheet Tab</span>
+        <SearchableDropdown
+            options={tabOptions}
+            value={tc.selectedTab}
+            onChange={(val) => handleTcTabChange(idx, val)}
+            placeholder={tc.selectedFileId ? "Tab..." : "File first..."}
+            wrapText={true}
+        />
+    </div>
+</div>
                                                     </div>
                                                 );
                                             })
