@@ -41,6 +41,38 @@ const extractDomain = (url) => {
     }
 };
 
+const TC_STOP_WORDS = new Set([
+    'tc', 'tcs', 'testcase', 'testcases', 'test', 'case', 'cases',
+    'checklist', 'sheet', 'file', 'copy', 'of', 'on', 'the', 'and',
+    'for', 'in', 'to', 'with', 'game', 'qc', 'qa'
+]);
+
+const TC_SYNONYMS = {
+    cb: ['common', 'behaviour', 'behavior'],
+    behaviour: ['behavior'],
+    behavior: ['behaviour'],
+    comp: ['compatibility'],
+    compat: ['compatibility'],
+    interrupt: ['interruption'],
+    promo: ['promotion'],
+    audio: ['sound'],
+    sound: ['audio'],
+    perf: ['performance'],
+    maint: ['maintenance', 'maintainance'],
+    maintenance: ['maintainance'],
+    maintainance: ['maintenance'],
+    demo: ['trial', 'tutorial'],
+    trial: ['demo', 'tutorial'],
+    tutorial: ['demo', 'trial'],
+    happy: ['uat']
+};
+
+const PLATFORM_GROUPS = [
+    ['webapp', 'iframe', 'app'],
+    ['ios', 'android', 'pc'],
+    ['safari', 'chrome']
+];
+
 const tokenizeText = (str) => {
     return (str || '')
         .toLowerCase()
@@ -50,37 +82,85 @@ const tokenizeText = (str) => {
         .filter(Boolean);
 };
 
+const extractCoreTokens = (str) => {
+    return tokenizeText(str).filter(t => !TC_STOP_WORDS.has(t) && !/^\d{4,}$/.test(t));
+};
+
+const expandTokens = (tokens) => {
+    const set = new Set(tokens);
+    tokens.forEach(t => {
+        if (TC_SYNONYMS[t]) {
+            TC_SYNONYMS[t].forEach(syn => set.add(syn));
+        }
+    });
+    return set;
+};
+
 const isChangelogTab = (tabName) => {
     return (tabName || '').toLowerCase().replace(/\s+/g, '').includes('changelog');
 };
 
-const findBestFileMatch = (tcName, files) => {
-    if (!tcName || !files || files.length === 0) return '';
-    const tcLower = tcName.toLowerCase();
-    const tcTokens = tokenizeText(tcName);
-    let bestFileId = '';
-    let bestScore = 0;
+const scoreTextMatch = (tcName, candidateName) => {
+    if (!tcName || !candidateName) return 0;
+    const tcLower = tcName.toLowerCase().trim();
+    const candLower = candidateName.toLowerCase().trim();
+    const tcCore = extractCoreTokens(tcName);
+    const candCore = extractCoreTokens(candidateName);
+    if (tcCore.length === 0 || candCore.length === 0) return 0;
 
-    files.forEach(file => {
-        const fileLower = file.name.toLowerCase();
-        const fileTokens = tokenizeText(file.name);
-        let score = 0;
+    const tcExpanded = expandTokens(tcCore);
+    const candExpanded = expandTokens(candCore);
 
-        if (tcLower.includes(fileLower) || fileLower.includes(tcLower)) {
-            score += 10;
-        }
-        fileTokens.forEach(ft => {
-            if (tcTokens.includes(ft)) score += 3;
-            else if (tcLower.includes(ft) && ft.length >= 2) score += 1;
-        });
+    let score = 0;
 
-        if (score > bestScore) {
-            bestScore = score;
-            bestFileId = file.id;
+    if (tcLower === candLower) score += 25;
+    else if (candLower.includes(tcLower) || tcLower.includes(candLower)) score += 12;
+
+    let matchedCount = 0;
+    tcCore.forEach(t => {
+        if (candExpanded.has(t)) {
+            score += 5;
+            matchedCount++;
+        } else if (t.length >= 3 && candCore.some(c => c.includes(t) || t.includes(c))) {
+            score += 2;
+            matchedCount++;
         }
     });
 
-    return bestFileId;
+    const extraCandTokens = candCore.filter(c => !tcExpanded.has(c));
+    score -= extraCandTokens.length * 1.5;
+
+    PLATFORM_GROUPS.forEach(group => {
+        const tcPlats = group.filter(p => tcCore.includes(p));
+        const candPlats = group.filter(p => candCore.includes(p));
+        if (tcPlats.length > 0 && candPlats.length > 0) {
+            const hasOverlap = tcPlats.some(p => candPlats.includes(p));
+            if (hasOverlap) score += 4;
+            else score -= 8;
+        }
+    });
+
+    if (matchedCount === tcCore.length && tcCore.length > 0) {
+        score += 6;
+    }
+
+    return score;
+};
+
+const rankFileMatches = (tcName, files) => {
+    if (!tcName || !files || files.length === 0) return [];
+    return files
+        .map(file => ({
+            file,
+            score: scoreTextMatch(tcName, file.name)
+        }))
+        .sort((a, b) => b.score - a.score);
+};
+
+const findBestFileMatch = (tcName, files) => {
+    const ranked = rankFileMatches(tcName, files);
+    if (ranked.length === 0 || ranked[0].score <= 0) return '';
+    return ranked[0].file.id;
 };
 
 const findBestTabMatch = (tcName, tabs) => {
@@ -88,21 +168,12 @@ const findBestTabMatch = (tcName, tabs) => {
     const nonChangelogTabs = tabs.filter(t => !isChangelogTab(t));
     if (nonChangelogTabs.length === 0) return tabs[0];
 
-    const tcLower = tcName.toLowerCase();
-    const tcTokens = tokenizeText(tcName);
     let bestTab = '';
     let bestScore = 0;
 
     for (let i = 0; i < nonChangelogTabs.length; i++) {
         const tab = nonChangelogTabs[i];
-        const tabTokens = tokenizeText(tab);
-        let score = 0;
-
-        tabTokens.forEach(tt => {
-            if (tcTokens.includes(tt)) score += 3;
-            else if (tcLower.includes(tt) && tt.length >= 2) score += 1;
-        });
-
+        const score = scoreTextMatch(tcName, tab);
         if (score > bestScore) {
             bestScore = score;
             bestTab = tab;
@@ -376,6 +447,69 @@ export default function App() {
     const reportNameRef = useRef(null);
 
     const syncTimeoutRef = useRef(null);
+    const isGeneratingRef = useRef(false);
+
+    useEffect(() => {
+        isGeneratingRef.current = isGenerating;
+    }, [isGenerating]);
+
+    useEffect(() => {
+        if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+            return;
+        }
+
+        const extractScriptSignature = (htmlText) => {
+            const matches = htmlText.match(/<script[^>]+src="([^"]+)"/g) || [];
+            return matches.sort().join('|');
+        };
+
+        let currentSignature = null;
+
+        const fetchSignature = async () => {
+            try {
+                const res = await fetch(`${window.location.pathname}?_v=${Date.now()}`, {
+                    cache: 'no-store',
+                    headers: { 'Cache-Control': 'no-cache' }
+                });
+                if (!res.ok) return null;
+                const html = await res.text();
+                return extractScriptSignature(html) || null;
+            } catch {
+                return null;
+            }
+        };
+
+        fetchSignature().then((sig) => {
+            if (sig) currentSignature = sig;
+        });
+
+        const handleVisibilityChange = async () => {
+            if (document.visibilityState !== 'visible') return;
+            if (isGeneratingRef.current) return;
+            if (new URLSearchParams(window.location.search).get('code')) return;
+
+            const latestSignature = await fetchSignature();
+            if (!latestSignature) return;
+
+            if (!currentSignature) {
+                currentSignature = latestSignature;
+                return;
+            }
+
+            if (latestSignature !== currentSignature) {
+                const lastReloadedSig = sessionStorage.getItem('last_reloaded_sig');
+                if (lastReloadedSig !== latestSignature) {
+                    sessionStorage.setItem('last_reloaded_sig', latestSignature);
+                    window.location.reload();
+                }
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, []);
 
     const showToast = (message, type) => {
         const id = Date.now() + Math.random();
@@ -1022,28 +1156,42 @@ export default function App() {
         const tabsCache = { ...(existingTabsMap || driveFileTabsMap) };
         const fileIdsToLoadTabs = new Set();
 
-        let resolved = tcsList.map(tc => {
+        const pendingDeepSearch = [];
+
+        let resolved = tcsList.map((tc, index) => {
             const existingInState = inProgressTcs.find(
                 item => item.name.trim().toLowerCase() === tc.name.trim().toLowerCase() && item.selectedFileId
             );
             const cacheKey = `${projectKeyUpper}___${tc.name.trim().toLowerCase()}`;
             const cached = savedCache[cacheKey];
 
-            let matchedFileId = '';
-            let preferredTab = '';
-
             if (existingInState && files.some(f => f.id === existingInState.selectedFileId)) {
-                matchedFileId = existingInState.selectedFileId;
-                preferredTab = existingInState.selectedTab || '';
-            } else if (cached && cached.fileId && files.some(f => f.id === cached.fileId)) {
-                matchedFileId = cached.fileId;
-                preferredTab = cached.tabName || '';
-            } else {
-                matchedFileId = findBestFileMatch(tc.name, files);
+                fileIdsToLoadTabs.add(existingInState.selectedFileId);
+                return { ...tc, selectedFileId: existingInState.selectedFileId, _preferredTab: existingInState.selectedTab || '' };
+            }
+            if (cached && cached.fileId && files.some(f => f.id === cached.fileId)) {
+                fileIdsToLoadTabs.add(cached.fileId);
+                return { ...tc, selectedFileId: cached.fileId, _preferredTab: cached.tabName || '' };
             }
 
-            if (matchedFileId) fileIdsToLoadTabs.add(matchedFileId);
-            return { ...tc, selectedFileId: matchedFileId, _preferredTab: preferredTab };
+            const ranked = rankFileMatches(tc.name, files);
+            const top1 = ranked[0];
+            const top2 = ranked[1];
+            const isHighConfidence = top1 && top1.score >= 12 && (!top2 || top1.score - top2.score >= 5);
+
+            if (isHighConfidence) {
+                fileIdsToLoadTabs.add(top1.file.id);
+                return { ...tc, selectedFileId: top1.file.id, _preferredTab: '' };
+            }
+
+            const candidateFiles = files.length <= 8
+                ? files
+                : ranked.slice(0, 5).map(r => r.file);
+
+            candidateFiles.forEach(f => fileIdsToLoadTabs.add(f.id));
+            pendingDeepSearch.push({ index, tcName: tc.name, ranked, candidateFiles });
+
+            return { ...tc, selectedFileId: top1 && top1.score > 0 ? top1.file.id : '', _preferredTab: '' };
         });
 
         for (const fileId of fileIdsToLoadTabs) {
@@ -1052,6 +1200,42 @@ export default function App() {
             }
         }
         setDriveFileTabsMap(tabsCache);
+
+        pendingDeepSearch.forEach(({ index, tcName, ranked, candidateFiles }) => {
+            let bestFileId = resolved[index].selectedFileId;
+            let bestTab = '';
+            let bestCombinedScore = -Infinity;
+
+            candidateFiles.forEach(file => {
+                const fileScoreEntry = ranked.find(r => r.file.id === file.id);
+                const fileScore = fileScoreEntry ? fileScoreEntry.score : 0;
+                const tabs = (tabsCache[file.id] || []).filter(t => !isChangelogTab(t));
+
+                if (tabs.length === 0) {
+                    if (fileScore > bestCombinedScore && fileScore > 0) {
+                        bestCombinedScore = fileScore;
+                        bestFileId = file.id;
+                        bestTab = '';
+                    }
+                    return;
+                }
+
+                tabs.forEach(tab => {
+                    const tabScore = scoreTextMatch(tcName, tab);
+                    const combinedScore = fileScore + tabScore * 1.5;
+                    if (combinedScore > bestCombinedScore && (fileScore > 0 || tabScore > 0)) {
+                        bestCombinedScore = combinedScore;
+                        bestFileId = file.id;
+                        bestTab = tab;
+                    }
+                });
+            });
+
+            if (bestFileId) {
+                resolved[index].selectedFileId = bestFileId;
+                if (bestTab) resolved[index]._preferredTab = bestTab;
+            }
+        });
 
         resolved = resolved.map(tc => {
             const tabs = tabsCache[tc.selectedFileId] || [];
