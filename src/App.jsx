@@ -5,12 +5,11 @@ const GOOGLE_CLIENT_ID = "149310433677-4qv9hp52p00s4csq1eb1trj23nsiu945.apps.goo
 const ATLASSIAN_CLIENT_ID = "OULWq49W7enCX1cVWMFtRTlj2axvx0Ge";
 
 const DEFAULT_SCOPES = [
-    "Logic", "Logic UI", "UI", "Specific UI", "Data", "Promotion",
+    "Gameplay", "Specific UI", "Data", "Promotion",
     "Interruption", "Sound", "Tutorial/Trial", "Compatibility",
     "OBF", "Performance", "Betfail", "Ban & Maintainance",
-    "Common Behaviour", "Betting History Auto Delete",
-    "UAT", "UAT/Happy case", "Symbol mapping", "Adhoc",
-    "Regression Test", "Check Feedback", "Crosscheck"
+    "Common Behaviour", "Betting History Auto-Delete",
+    "RCT", "Happy Case", "Data (Min Payout)", "Regression Test", "Check Feedback", "Crosscheck"
 ];
 
 const sortScopes = (list) => [...list].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -26,6 +25,14 @@ const normalizeReportTag = (tag) => {
     return upper;
 };
 
+const extractAllTags = (summary) => {
+    if (!summary) return ['OTHERS'];
+    const matches = [...summary.matchAll(/\[([^\]]+)\]/g)]
+        .map(m => m[1].trim().toUpperCase())
+        .filter(Boolean);
+    return matches.length > 0 ? Array.from(new Set(matches)) : ['OTHERS'];
+};
+
 const formatColumnList = (cols) => {
     if (!cols || cols.length === 0) return '';
     if (cols.length === 1) return cols[0];
@@ -38,6 +45,36 @@ const extractDomain = (url) => {
         return new URL(url).hostname.split('.')[0];
     } catch {
         return '';
+    }
+};
+
+const getFilterBadgeClass = (active, total) => {
+    if (total === 0) return 'bg-slate-100 text-slate-400 border-slate-200';
+    if (active === 0) return 'bg-rose-50 text-rose-600 border-rose-200';
+    return 'bg-slate-100 text-slate-700 border-slate-200';
+};
+
+const assembleReport = (sections) => {
+    if (!sections || sections.length === 0) return '';
+    const header = sections.find(s => s.id === 'header')?.content?.trim() || '';
+    const summary = sections.find(s => s.id === 'summary')?.content?.trim() || '';
+    const tickets = sections.find(s => s.id === 'tickets')?.content?.trim() || '';
+    const notes = sections.find(s => s.id === 'notes')?.content?.trim() || '';
+
+    let out = `${header}\n\`\`\`\n——————————————————\n${summary}\n——————————————————\n`;
+    if (tickets) {
+        out += `${tickets}\n——————————————————\n`;
+    }
+    out += `${notes}\n\`\`\`\nQC sends the report today!`;
+    return out.trim().replace(/\.00%/g, '%');
+};
+
+const getSavedSessionState = () => {
+    try {
+        const raw = localStorage.getItem('last_session_state');
+        return raw ? JSON.parse(raw) : {};
+    } catch {
+        return {};
     }
 };
 
@@ -101,6 +138,50 @@ const expandTokens = (tokens) => {
 
 const isChangelogTab = (tabName) => {
     return (tabName || '').toLowerCase().replace(/\s+/g, '').includes('changelog');
+};
+
+const isMultiColumnTcFile = (fileName = '', tabName = '', tcName = '') => {
+    const combined = `${fileName} ${tabName} ${tcName}`.toLowerCase();
+    const compact = combined.replace(/[^a-z0-9]/g, '');
+    const tokens = tokenizeText(combined);
+    const tokenSet = new Set(tokens);
+    return (
+        compact.includes('common') ||
+        tokenSet.has('cb') ||
+        compact.includes('compat') ||
+        tokenSet.has('comp') ||
+        compact.includes('bettinghistory') ||
+        compact.includes('bethistory') ||
+        compact.includes('autodelete')
+    );
+};
+
+const classifyTcStatusLabel = (rawLabel) => {
+    const labelCell = (rawLabel || '').toString().trim().toLowerCase();
+    if (!labelCell || labelCell.includes('total')) return '';
+    if (labelCell === 'passed') return 'passed';
+    if (labelCell === 'n/a' || labelCell === 'na') return 'na';
+    if (labelCell === 'not tested' || labelCell === 'nottested') return 'notTested';
+    if (labelCell.includes('warning')) return 'warning';
+    if (labelCell === 'failed') return 'failed';
+    if (labelCell === 'blocked') return 'blocked';
+    if (labelCell.includes('incomplete') || labelCell.includes('in-complete')) return 'incomplete';
+    return '';
+};
+
+const parseTcPctCell = (rawCell) => {
+    const valCell = rawCell ? rawCell.toString().trim() : '';
+    if (!/^[-+]?(?:\d+\.?\d*|\.\d+)\s*%$/.test(valCell)) return null;
+    const cleanPct = valCell.replace('.00%', '%');
+    const numVal = parseFloat(cleanPct);
+    return isNaN(numVal) ? null : numVal;
+};
+
+const parseTcCountCell = (rawCell) => {
+    const valCell = rawCell ? rawCell.toString().trim().replace(/,/g, '') : '';
+    if (!/^\d+$/.test(valCell)) return null;
+    const numVal = parseInt(valCell, 10);
+    return isNaN(numVal) ? null : numVal;
 };
 
 const extractTcProfile = (str) => {
@@ -287,12 +368,6 @@ const rankFileMatches = (tcName, files) => {
         .sort((a, b) => b.score - a.score);
 };
 
-const findBestFileMatch = (tcName, files) => {
-    const ranked = rankFileMatches(tcName, files);
-    if (ranked.length === 0 || ranked[0].score <= 0) return '';
-    return ranked[0].file.id;
-};
-
 const findBestTabMatch = (tcName, tabs, fileName = '') => {
     if (!tabs || tabs.length === 0) return '';
     const nonChangelogTabs = tabs.filter(t => !isChangelogTab(t));
@@ -406,7 +481,7 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                 ref={ref}
                 tabIndex={0}
                 title={String(displayLabel)}
-                className={`min-h-[32px] px-2.5 py-1.5 bg-white border rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-all ${hasValue ? 'text-slate-900 font-semibold' : 'text-slate-400'} ${isError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none'}`}
+                className={`min-h-[32px] px-2.5 py-1.5 bg-white border rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer transition-all ${hasValue ? 'text-slate-900 font-semibold' : 'text-slate-400'} ${isError ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 outline-none'}`}
                 onClick={() => { setIsOpen(!isOpen); setSearchTerm(''); }}
             >
                 <span className={wrapText ? 'whitespace-normal break-words leading-snug text-left' : 'truncate'}>{displayLabel}</span>
@@ -417,7 +492,7 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                     <div className="p-1.5 border-b border-slate-100 bg-slate-50">
                         <input
                             type="text"
-                            className="w-full px-2 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-indigo-500"
+                            className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15"
                             placeholder={allowCustom ? "Search or type custom value..." : "Search..."}
                             value={searchTerm}
                             onChange={e => setSearchTerm(e.target.value)}
@@ -433,7 +508,7 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                     <div className="overflow-y-auto py-1">
                         {allowCustom && !isMulti && trimmedSearch && !exactMatchExists && (
                             <div
-                                className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50/50 hover:bg-indigo-100 cursor-pointer transition-colors border-b border-slate-100 flex items-center gap-2"
+                                className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50/60 hover:bg-blue-100/70 cursor-pointer transition-colors border-b border-slate-100 flex items-center gap-2"
                                 onClick={() => handleSelect(trimmedSearch)}
                             >
                                 <span className="truncate">Use &quot;{trimmedSearch}&quot;</span>
@@ -447,11 +522,11 @@ const SearchableDropdown = React.forwardRef(({ options, value, onChange, placeho
                                 <div
                                     key={i}
                                     title={String(lbl)}
-                                    className={`px-3 py-1.5 text-xs font-medium hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer transition-colors border-b border-slate-50 last:border-0 flex items-center gap-2 ${isSelected ? 'bg-indigo-50/60 text-indigo-700 font-semibold' : 'text-slate-700'}`}
+                                    className={`px-3 py-1.5 text-xs font-medium hover:bg-slate-50 hover:text-slate-900 cursor-pointer transition-colors border-b border-slate-50 last:border-0 flex items-center gap-2 ${isSelected ? 'bg-blue-50 text-blue-700 font-semibold hover:bg-blue-50 hover:text-blue-700' : 'text-slate-700'}`}
                                     onClick={() => handleSelect(val)}
                                 >
                                     {isMulti && (
-                                        <input type="checkbox" checked={isSelected} readOnly className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0" />
+                                        <input type="checkbox" checked={isSelected} readOnly className="rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-blue-500 shrink-0" />
                                     )}
                                     <span className={wrapText ? 'whitespace-normal break-words leading-snug' : 'truncate'}>{lbl}</span>
                                 </div>
@@ -488,10 +563,10 @@ const fetchBoardIdByProject = async (jiraCloudId, projectKey, fetchWithAuth) => 
 };
 
 export default function App() {
-    const [activeTabMode, setActiveTabMode] = useState(() => localStorage.getItem('qc_tool_mode') || 'hierarchy');
+    const initialSession = useMemo(() => getSavedSessionState(), []);
 
     const [availableProjects, setAvailableProjects] = useState([]);
-    const [availableSheetTabs, setAvailableSheetTabs] = useState([]);
+    const [availableSheetTabs, setAvailableSheetTabs] = useState(() => Array.isArray(initialSession.availableSheetTabs) ? initialSession.availableSheetTabs : []);
     const [workspaces, setWorkspaces] = useState(() => JSON.parse(localStorage.getItem('jira_workspaces')) || []);
     const [jiraToken, setJiraToken] = useState(() => localStorage.getItem('jira_access_token') || null);
     const [jiraRefreshToken, setJiraRefreshToken] = useState(() => localStorage.getItem('jira_refresh_token') || null);
@@ -501,72 +576,98 @@ export default function App() {
     const [authTrigger, setAuthTrigger] = useState(0);
     const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
 
-    const [sheetName, setSheetName] = useState('');
-    const [sheetTabName, setSheetTabName] = useState([]);
-    const [dateReport, setDateReport] = useState('');
-    const [customReportName, setCustomReportName] = useState('');
-    const [qcNames, setQcNames] = useState('');
-    const [testingStatus, setTestingStatus] = useState('In-testing');
+    const [sheetName, setSheetName] = useState(() => initialSession.sheetName || '');
+    const [sheetTabName, setSheetTabName] = useState(() => {
+        if (!initialSession.sheetTabName) return [];
+        return Array.isArray(initialSession.sheetTabName) ? initialSession.sheetTabName : [initialSession.sheetTabName].filter(Boolean);
+    });
+    const [dateReport, setDateReport] = useState(() => initialSession.dateReport || '');
+    const [customReportName, setCustomReportName] = useState(() => initialSession.customReportName || '');
+    const [qcNames, setQcNames] = useState(() => initialSession.qcNames || '');
+    const [testingStatus, setTestingStatus] = useState(() => initialSession.testingStatus !== undefined ? initialSession.testingStatus : 'In-testing');
 
-    const [versionGame, setVersionGame] = useState('');
-    const [dateGame, setDateGame] = useState('');
-    const [versionApp, setVersionApp] = useState('');
-    const [dateApp, setDateApp] = useState('');
+    const [versionGame, setVersionGame] = useState(() => initialSession.versionGame || '');
+    const [dateGame, setDateGame] = useState(() => initialSession.dateGame || '');
+    const [versionApp, setVersionApp] = useState(() => initialSession.versionApp || '');
+    const [dateApp, setDateApp] = useState(() => initialSession.dateApp || '');
+    const [cocosVersion, setCocosVersion] = useState(() => initialSession.cocosVersion || '');
 
-    const [chkWebapp, setChkWebapp] = useState(false);
-    const [chkApptek, setChkApptek] = useState(false);
-    const [chkPreprod, setChkPreprod] = useState(false);
-    const [chkCustomIframe, setChkCustomIframe] = useState(false);
-    const [linkShared, setLinkShared] = useState('');
-    const [linkPreprod, setLinkPreprod] = useState('');
+    const [chkIframe, setChkIframe] = useState(() => initialSession.chkIframe !== false);
+    const [chkWebapp, setChkWebapp] = useState(() => !!initialSession.chkWebapp);
+    const [chkApptek, setChkApptek] = useState(() => !!initialSession.chkApptek);
+    const [chkPreprod, setChkPreprod] = useState(() => !!initialSession.chkPreprod);
+    const [chkCustomIframe, setChkCustomIframe] = useState(() => !!initialSession.chkCustomIframe);
+    const [linkShared, setLinkShared] = useState(() => initialSession.linkShared || '');
+    const [linkPreprod, setLinkPreprod] = useState(() => initialSession.linkPreprod || '');
 
-    const [chkCustomNote, setChkCustomNote] = useState(false);
-    const [customNotesData, setCustomNotesData] = useState([]);
-    const [customIframesData, setCustomIframesData] = useState('');
+    const [chkCustomNote, setChkCustomNote] = useState(() => !!initialSession.chkCustomNote);
+    const [customNotesData, setCustomNotesData] = useState(() => Array.isArray(initialSession.customNotes) ? initialSession.customNotes : []);
+    const [customIframesData, setCustomIframesData] = useState(() => {
+        if (initialSession.customIframesData === undefined) return '';
+        return Array.isArray(initialSession.customIframesData) ? initialSession.customIframesData.join('\n') : initialSession.customIframesData;
+    });
 
-    const [scopesList, setScopesList] = useState(() => sortScopes(DEFAULT_SCOPES));
-    const [checkedScopesMap, setCheckedScopesMap] = useState({});
+    const [customScopes, setCustomScopes] = useState(() => {
+        if (Array.isArray(initialSession.customScopes)) {
+            return Array.from(new Set(initialSession.customScopes.map(s => s.trim()).filter(Boolean)));
+        }
+        return [];
+    });
+    const scopesList = useMemo(() => {
+        const cleanedCustom = customScopes.filter(
+            c => !DEFAULT_SCOPES.some(d => d.toLowerCase() === c.toLowerCase())
+        );
+        return sortScopes(Array.from(new Set([...DEFAULT_SCOPES, ...cleanedCustom])));
+    }, [customScopes]);
+    const [checkedScopesMap, setCheckedScopesMap] = useState(() => {
+        if (initialSession.checkedScopes) return initialSession.checkedScopes;
+        const initMap = {};
+        DEFAULT_SCOPES.forEach(s => { initMap[s] = false; });
+        return initMap;
+    });
     const [newScopeInput, setNewScopeInput] = useState('');
 
-    const [jiraStatuses, setJiraStatuses] = useState([]);
-    const [checkedJiraB, setCheckedJiraB] = useState({});
-    const [checkedJiraUnverified, setCheckedJiraUnverified] = useState({});
-    const [checkedJiraPending, setCheckedJiraPending] = useState({});
+    const [jiraStatuses, setJiraStatuses] = useState(() => Array.isArray(initialSession.jiraStatusesList) ? Array.from(new Set(initialSession.jiraStatusesList.map(cleanStatusName))) : []);
+    const [checkedJiraB, setCheckedJiraB] = useState(() => initialSession.checkedJiraStatuses_B || {});
+    const [checkedJiraUnverified, setCheckedJiraUnverified] = useState(() => initialSession.checkedJiraStatuses_Unverified || {});
+    const [checkedJiraPending, setCheckedJiraPending] = useState(() => initialSession.checkedJiraStatuses_Pending || {});
 
-    const [jiraIssueTypesList, setJiraIssueTypesList] = useState([]);
-    const [checkedIssueTypesMap, setCheckedIssueTypesMap] = useState({});
-    const [isIssueTypeAccordionOpen, setIsIssueTypeAccordionOpen] = useState(false);
+    const [jiraIssueTypesList, setJiraIssueTypesList] = useState(() => Array.isArray(initialSession.jiraIssueTypesList) ? initialSession.jiraIssueTypesList : []);
+    const [checkedIssueTypesMap, setCheckedIssueTypesMap] = useState(() => initialSession.checkedIssueTypesMap || {});
 
-    const [jiraTagsList, setJiraTagsList] = useState([]);
-    const [checkedJiraTagsMap, setCheckedJiraTagsMap] = useState({});
-    const [isTagAccordionOpen, setIsTagAccordionOpen] = useState(false);
-    const [scannedJiraIssues, setScannedJiraIssues] = useState([]);
+    const [jiraTagsList, setJiraTagsList] = useState(() => Array.isArray(initialSession.jiraTagsList) ? initialSession.jiraTagsList : []);
+    const [checkedJiraTagsMap, setCheckedJiraTagsMap] = useState(() => initialSession.checkedJiraTagsMap || {});
+    const [scannedJiraIssues, setScannedJiraIssues] = useState(() => Array.isArray(initialSession.scannedJiraIssues) ? initialSession.scannedJiraIssues : []);
 
-    const [jiraPrioritiesList, setJiraPrioritiesList] = useState([]);
-    const [checkedPrioritiesMap, setCheckedPrioritiesMap] = useState({});
-    const [isPriorityAccordionOpen, setIsPriorityAccordionOpen] = useState(false);
+    const [jiraPrioritiesList, setJiraPrioritiesList] = useState(() => Array.isArray(initialSession.jiraPrioritiesList) ? initialSession.jiraPrioritiesList : []);
+    const [checkedPrioritiesMap, setCheckedPrioritiesMap] = useState(() => initialSession.checkedPrioritiesMap || {});
 
-    const [jiraParents, setJiraParents] = useState([]);
-    const [selectedParent, setSelectedParent] = useState('All');
-    const [availableBoards, setAvailableBoards] = useState([]);
-    const [selectedBoardId, setSelectedBoardId] = useState('');
+    const [availableBoards, setAvailableBoards] = useState(() => Array.isArray(initialSession.availableBoards) ? initialSession.availableBoards : []);
+    const [selectedBoardId, setSelectedBoardId] = useState(() => initialSession.selectedBoardId || '');
 
-    const [epicOptions, setEpicOptions] = useState([]);
-    const [selectedEpicKey, setSelectedEpicKey] = useState([]);
-    const [epicTasksList, setEpicTasksList] = useState([]);
-    const [selectedTaskKey, setSelectedTaskKey] = useState([]);
+    const [epicOptions, setEpicOptions] = useState(() => Array.isArray(initialSession.epicOptions) ? initialSession.epicOptions : []);
+    const [selectedEpicKey, setSelectedEpicKey] = useState(() => {
+        if (!initialSession.selectedEpicKey) return [];
+        return Array.isArray(initialSession.selectedEpicKey) ? initialSession.selectedEpicKey : [initialSession.selectedEpicKey].filter(Boolean);
+    });
+    const [epicTasksList, setEpicTasksList] = useState(() => Array.isArray(initialSession.epicTasksList) ? initialSession.epicTasksList : []);
+    const [selectedTaskKey, setSelectedTaskKey] = useState(() => {
+        if (!initialSession.selectedTaskKey) return [];
+        return Array.isArray(initialSession.selectedTaskKey) ? initialSession.selectedTaskKey : [initialSession.selectedTaskKey].filter(Boolean);
+    });
     const [isLoadingEpics, setIsLoadingEpics] = useState(false);
     const [isLoadingTasks, setIsLoadingTasks] = useState(false);
 
-    const [inProgressTcs, setInProgressTcs] = useState([]);
-    const [driveFolderFiles, setDriveFolderFiles] = useState([]);
-    const [driveFileTabsMap, setDriveFileTabsMap] = useState({});
+    const [inProgressTcs, setInProgressTcs] = useState(() => Array.isArray(initialSession.inProgressTcs) ? initialSession.inProgressTcs : []);
+    const [driveFolderFiles, setDriveFolderFiles] = useState(() => Array.isArray(initialSession.driveFolderFiles) ? initialSession.driveFolderFiles : []);
+    const [driveFileTabsMap, setDriveFileTabsMap] = useState(() => initialSession.driveFileTabsMap || {});
     const [isLoadingTcsMapping, setIsLoadingTcsMapping] = useState(false);
-    const [isTcMappingAccordionOpen, setIsTcMappingAccordionOpen] = useState(false);
+    const [isTcMappingModalOpen, setIsTcMappingModalOpen] = useState(false);
+    const [tcMappingFilter, setTcMappingFilter] = useState('all');
+    const [tcMappingSearch, setTcMappingSearch] = useState('');
 
-    const [outputReport, setOutputReport] = useState('');
-    const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-    const [isAccordionOpen, setIsAccordionOpen] = useState(false);
+    const [reportSections, setReportSections] = useState(() => Array.isArray(initialSession.reportSections) ? initialSession.reportSections : []);
+    const [editingSectionId, setEditingSectionId] = useState(null);
     const [toasts, setToasts] = useState([]);
 
     const [formErrors, setFormErrors] = useState([]);
@@ -575,6 +676,7 @@ export default function App() {
     const projectKeyRef = useRef(null);
     const qcTeamRef = useRef(null);
     const gameVersionRef = useRef(null);
+    const cocosVersionRef = useRef(null);
     const appVersionRef = useRef(null);
     const sheetTabNameRef = useRef(null);
     const boardIdRef = useRef(null);
@@ -583,6 +685,25 @@ export default function App() {
 
     const syncTimeoutRef = useRef(null);
     const isGeneratingRef = useRef(false);
+
+    const outputReport = useMemo(() => assembleReport(reportSections), [reportSections]);
+    const hasEditedSections = useMemo(
+        () => reportSections.some(s => s.content !== s.original),
+        [reportSections]
+    );
+
+    const handleSectionContentChange = (id, newContent) => {
+        setReportSections(prev => prev.map(s => s.id === id ? { ...s, content: newContent } : s));
+    };
+
+    const handleResetSection = (id) => {
+        setReportSections(prev => prev.map(s => s.id === id ? { ...s, content: s.original } : s));
+    };
+
+    const handleResetAllSections = () => {
+        setReportSections(prev => prev.map(s => ({ ...s, content: s.original })));
+        setEditingSectionId(null);
+    };
 
     useEffect(() => {
         const handleClickOutsideWorkspace = (event) => {
@@ -679,7 +800,6 @@ export default function App() {
         setJiraCloudId(null);
         setAvailableProjects([]);
         setAvailableBoards([]);
-        setJiraParents([]);
         setEpicOptions([]);
         setEpicTasksList([]);
         setJiraStatuses([]);
@@ -821,11 +941,10 @@ export default function App() {
         setCheckedJiraPending(initFalse);
     };
 
-    const registerTags = (newTags) => {
-        if (!newTags || newTags.length === 0) return;
-        const formatted = Array.from(new Set(newTags.map(t => t.trim().toUpperCase()).filter(Boolean)));
+    const registerTags = (newTags, replace = false) => {
+        const formatted = Array.from(new Set((newTags || []).map(t => t.trim().toUpperCase()).filter(Boolean)));
         setJiraTagsList(prev => {
-            let combined = Array.from(new Set([...prev, ...formatted])).sort();
+            let combined = replace ? formatted.sort() : Array.from(new Set([...prev, ...formatted])).sort();
             if (combined.includes('OTHERS')) {
                 combined = ['OTHERS', ...combined.filter(t => t !== 'OTHERS')];
             }
@@ -848,57 +967,67 @@ export default function App() {
             priority = priority.charAt(0).toUpperCase() + priority.slice(1).toLowerCase();
 
             const summary = iss.fields?.summary || '';
-            const match = summary.match(/\[([^\]]+)\]/);
-            const tag = match ? match[1].trim().toUpperCase() : 'OTHERS';
+            const tags = extractAllTags(summary);
 
-            return { status, issueType, priority, tag };
+            return { status, issueType, priority, tags };
         });
     };
 
     const syncSubTaskMetadata = async (taskKeys) => {
-        if (!taskKeys || taskKeys.length === 0 || !jiraCloudId) return;
+        if (!taskKeys || taskKeys.length === 0 || !jiraCloudId) {
+            setScannedJiraIssues([]);
+            setJiraTagsList([]);
+            return;
+        }
         try {
             const keysJql = taskKeys.map(k => `"${k}"`).join(',');
-            const payload = {
-                jql: `parent in (${keysJql})`,
-                maxResults: 150,
-                fields: ["status", "summary", "priority", "issuetype"]
-            };
-            const res = await fetchWithJiraAuth(`https://api.atlassian.com/ex/jira/${jiraCloudId}/rest/api/3/search/jql`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            let allItems = [];
+            let jHasMore = true;
+            let currentToken = null;
 
-            if (res.ok) {
-                const data = await res.json();
-                const items = data.issues || data.values || [];
-                const metaList = extractIssueMetadata(items);
-                setScannedJiraIssues(metaList);
+            while (jHasMore) {
+                const payload = {
+                    jql: `parent in (${keysJql})`,
+                    maxResults: 100,
+                    fields: ["status", "summary", "priority", "issuetype"]
+                };
+                if (currentToken) payload.nextPageToken = currentToken;
 
-                const foundStatuses = items.map(iss => iss.fields?.status?.name).filter(Boolean);
-                if (foundStatuses.length > 0) {
-                    registerStatusesToFilters(foundStatuses);
-                }
-
-                const foundPriorities = items.map(iss => iss.fields?.priority?.name).filter(Boolean);
-                if (foundPriorities.length > 0) {
-                    registerPriorities(foundPriorities);
-                }
-
-                const foundTypes = new Set();
-                items.forEach(iss => {
-                    if (iss.fields?.issuetype?.name) foundTypes.add(iss.fields.issuetype.name);
+                const res = await fetchWithJiraAuth(`https://api.atlassian.com/ex/jira/${jiraCloudId}/rest/api/3/search/jql`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify(payload)
                 });
-                if (foundTypes.size > 0) {
-                    registerIssueTypes(Array.from(foundTypes));
-                }
 
-                const foundTags = new Set(metaList.map(m => m.tag));
-                if (foundTags.size > 0) {
-                    registerTags(Array.from(foundTags));
+                if (res.ok) {
+                    const data = await res.json();
+                    const items = data.issues || data.values || [];
+                    allItems.push(...items);
+                    if (data.nextPageToken && items.length > 0) currentToken = data.nextPageToken;
+                    else jHasMore = false;
+                } else {
+                    jHasMore = false;
                 }
             }
+
+            const metaList = extractIssueMetadata(allItems);
+            setScannedJiraIssues(metaList);
+
+            const foundStatuses = allItems.map(iss => iss.fields?.status?.name).filter(Boolean);
+            if (foundStatuses.length > 0) registerStatusesToFilters(foundStatuses);
+
+            const foundPriorities = allItems.map(iss => iss.fields?.priority?.name).filter(Boolean);
+            if (foundPriorities.length > 0) registerPriorities(foundPriorities);
+
+            const foundTypes = new Set();
+            allItems.forEach(iss => {
+                if (iss.fields?.issuetype?.name) foundTypes.add(iss.fields.issuetype.name);
+            });
+            if (foundTypes.size > 0) registerIssueTypes(Array.from(foundTypes));
+
+            const foundTags = new Set();
+            metaList.forEach(m => m.tags.forEach(t => foundTags.add(t)));
+            registerTags(Array.from(foundTags), true);
         } catch (e) {
             console.warn("Could not scan sub-task metadata:", e);
         }
@@ -979,62 +1108,6 @@ export default function App() {
     };
 
     useEffect(() => {
-        const savedData = localStorage.getItem('last_session_state');
-        if (savedData) {
-            try {
-                const state = JSON.parse(savedData);
-                if (state.sheetName) setSheetName(state.sheetName);
-                if (state.sheetTabName) setSheetTabName(Array.isArray(state.sheetTabName) ? state.sheetTabName : [state.sheetTabName].filter(Boolean));
-                if (state.dateReport) setDateReport(state.dateReport);
-                if (state.customReportName) setCustomReportName(state.customReportName);
-                if (state.versionGame) setVersionGame(state.versionGame);
-                if (state.dateGame) setDateGame(state.dateGame);
-                if (state.versionApp) setVersionApp(state.versionApp);
-                if (state.dateApp) setDateApp(state.dateApp);
-                if (state.qcNames) setQcNames(state.qcNames);
-                if (state.testingStatus !== undefined) setTestingStatus(state.testingStatus);
-                if (state.chkCustomNote !== undefined) setChkCustomNote(state.chkCustomNote);
-                if (Array.isArray(state.customNotes)) setCustomNotesData(state.customNotes);
-                if (state.customIframesData !== undefined) {
-                    setCustomIframesData(Array.isArray(state.customIframesData) ? state.customIframesData.join('\n') : state.customIframesData);
-                }
-                if (state.chkWebapp) setChkWebapp(state.chkWebapp);
-                if (state.chkApptek) setChkApptek(state.chkApptek);
-                if (state.chkPreprod !== undefined) setChkPreprod(state.chkPreprod);
-                if (state.chkCustomIframe !== undefined) setChkCustomIframe(state.chkCustomIframe);
-                if (state.linkShared) setLinkShared(state.linkShared);
-                if (state.linkPreprod) setLinkPreprod(state.linkPreprod);
-                if (Array.isArray(state.scopesList)) {
-                    setScopesList(sortScopes(Array.from(new Set([...DEFAULT_SCOPES, ...state.scopesList.map(s => s.trim()).filter(Boolean)]))));
-                }
-                if (state.checkedScopes) setCheckedScopesMap(state.checkedScopes);
-
-                if (Array.isArray(state.jiraIssueTypesList)) setJiraIssueTypesList(state.jiraIssueTypesList);
-                if (state.checkedIssueTypesMap) setCheckedIssueTypesMap(state.checkedIssueTypesMap);
-
-                if (Array.isArray(state.jiraStatusesList)) setJiraStatuses(Array.from(new Set(state.jiraStatusesList.map(cleanStatusName))));
-                if (Array.isArray(state.jiraTagsList)) setJiraTagsList(state.jiraTagsList);
-                if (state.checkedJiraTagsMap) setCheckedJiraTagsMap(state.checkedJiraTagsMap);
-                if (Array.isArray(state.jiraPrioritiesList)) setJiraPrioritiesList(state.jiraPrioritiesList);
-                if (state.checkedPrioritiesMap) setCheckedPrioritiesMap(state.checkedPrioritiesMap);
-                if (state.checkedJiraStatuses_B) setCheckedJiraB(state.checkedJiraStatuses_B);
-                if (state.checkedJiraStatuses_Unverified) setCheckedJiraUnverified(state.checkedJiraStatuses_Unverified);
-                if (state.checkedJiraStatuses_Pending) setCheckedJiraPending(state.checkedJiraStatuses_Pending);
-                if (Array.isArray(state.jiraParents)) setJiraParents(state.jiraParents);
-                if (state.selectedParent) setSelectedParent(state.selectedParent);
-                if (Array.isArray(state.availableSheetTabs)) setAvailableSheetTabs(state.availableSheetTabs);
-                if (Array.isArray(state.epicOptions)) setEpicOptions(state.epicOptions);
-                if (Array.isArray(state.epicTasksList)) setEpicTasksList(state.epicTasksList);
-                if (state.selectedEpicKey) setSelectedEpicKey(Array.isArray(state.selectedEpicKey) ? state.selectedEpicKey : [state.selectedEpicKey].filter(Boolean));
-                if (state.selectedTaskKey) setSelectedTaskKey(Array.isArray(state.selectedTaskKey) ? state.selectedTaskKey : [state.selectedTaskKey].filter(Boolean));
-                if (state.selectedBoardId) setSelectedBoardId(state.selectedBoardId);
-            } catch (e) { }
-        } else {
-            const initMap = {};
-            DEFAULT_SCOPES.forEach(s => { initMap[s] = false; });
-            setCheckedScopesMap(initMap);
-        }
-
         const handleAuth = async () => {
             const urlParams = new URLSearchParams(window.location.search);
             const code = urlParams.get('code');
@@ -1111,26 +1184,30 @@ export default function App() {
 
     useEffect(() => {
         const config = {
-            sheetName, sheetTabName, dateReport, customReportName, versionGame, dateGame, versionApp, dateApp,
-            qcNames, testingStatus, chkCustomNote, customNotes: customNotesData, chkCustomIframe, customIframesData, chkWebapp, chkApptek, chkPreprod, linkShared, linkPreprod,
-            scopesList, checkedScopes: checkedScopesMap,
+            sheetName, sheetTabName, dateReport, customReportName, versionGame, dateGame, versionApp, dateApp, cocosVersion,
+            qcNames, testingStatus, chkCustomNote, customNotes: customNotesData, chkIframe, chkCustomIframe, customIframesData, chkWebapp, chkApptek, chkPreprod, linkShared, linkPreprod,
+            customScopes, checkedScopes: checkedScopesMap,
             jiraIssueTypesList, checkedIssueTypesMap,
             jiraStatusesList: jiraStatuses, checkedJiraStatuses_B: checkedJiraB,
             checkedJiraStatuses_Unverified: checkedJiraUnverified, checkedJiraStatuses_Pending: checkedJiraPending,
-            jiraParents, selectedParent,
             jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
             epicOptions, epicTasksList, selectedEpicKey, selectedTaskKey,
-            selectedBoardId
+            availableBoards, selectedBoardId, scannedJiraIssues,
+            inProgressTcs, driveFolderFiles, driveFileTabsMap, reportSections
         };
-        localStorage.setItem('last_session_state', JSON.stringify(config));
+        try {
+            localStorage.setItem('last_session_state', JSON.stringify(config));
+        } catch (e) {
+            console.warn("Could not persist session state:", e);
+        }
     }, [
-        sheetName, sheetTabName, dateReport, customReportName, versionGame, dateGame, versionApp, dateApp,
-        qcNames, testingStatus, chkCustomNote, customNotesData, chkCustomIframe, customIframesData, chkWebapp, chkApptek, chkPreprod, linkShared, linkPreprod,
-        scopesList, checkedScopesMap, jiraIssueTypesList, checkedIssueTypesMap, jiraStatuses, checkedJiraB, checkedJiraUnverified, checkedJiraPending,
-        jiraParents, selectedParent,
+        sheetName, sheetTabName, dateReport, customReportName, versionGame, dateGame, versionApp, dateApp, cocosVersion,
+        qcNames, testingStatus, chkCustomNote, customNotesData, chkIframe, chkCustomIframe, customIframesData, chkWebapp, chkApptek, chkPreprod, linkShared, linkPreprod,
+        customScopes, checkedScopesMap, jiraIssueTypesList, checkedIssueTypesMap, jiraStatuses, checkedJiraB, checkedJiraUnverified, checkedJiraPending,
         jiraTagsList, checkedJiraTagsMap, jiraPrioritiesList, checkedPrioritiesMap, availableSheetTabs,
         epicOptions, epicTasksList, selectedEpicKey, selectedTaskKey,
-        selectedBoardId
+        availableBoards, selectedBoardId, scannedJiraIssues,
+        inProgressTcs, driveFolderFiles, driveFileTabsMap, reportSections
     ]);
 
     useEffect(() => {
@@ -1234,7 +1311,7 @@ export default function App() {
         return (data.sheets || []).map(s => s.properties.title);
     };
 
-    const fetchTcBreakdownFromTab = async (fileId, tabName, token) => {
+    const fetchTcBreakdownFromTab = async (fileId, tabName, token, isMultiCol = false) => {
         if (!fileId || !tabName) return { text: '', warning: '' };
         try {
             const url = `https://sheets.googleapis.com/v4/spreadsheets/${fileId}/values/'${encodeURIComponent(tabName)}'`;
@@ -1244,54 +1321,120 @@ export default function App() {
             const rows = data.values || [];
 
             const passedParts = { passed: 0, na: 0, notTested: 0, warning: 0 };
+            const passedCounts = { passed: 0, na: 0, notTested: 0, warning: 0 };
             let failedVal = 0;
             let blockedVal = 0;
             let inCompletedVal = 0;
+            let failedCount = 0;
+            let blockedCount = 0;
+            let inCompletedCount = 0;
             let totalScannedPct = 0;
+            let totalScannedCount = 0;
+            const activePctOffsets = new Set();
+            const validCountOffsets = new Set();
 
             for (let i = 0; i < rows.length; i++) {
                 const row = rows[i];
-                for (let j = 2; j < row.length; j++) {
-                    const valCell = row[j] ? row[j].toString().trim() : '';
-                    const labelCell = row[j - 2] ? row[j - 2].toString().trim().toLowerCase() : '';
 
-                    if (!valCell.includes('%') || !labelCell || labelCell.includes('total')) continue;
+                if (isMultiCol) {
+                    const columnPairs = [
+                        { countOffset: 1, pctOffset: 2 },
+                        { countOffset: 3, pctOffset: 4 },
+                        { countOffset: 5, pctOffset: 6 }
+                    ];
+                    for (let c = 0; c < row.length; c++) {
+                        const statusKey = classifyTcStatusLabel(row[c]);
+                        if (!statusKey) continue;
 
-                    const cleanPct = valCell.replace('.00%', '%');
-                    const numVal = parseFloat(cleanPct);
-                    if (isNaN(numVal)) continue;
+                        for (const { countOffset, pctOffset } of columnPairs) {
+                            const pctVal = parseTcPctCell(row[c + pctOffset]);
+                            if (pctVal === null) continue;
 
-                    totalScannedPct += numVal;
+                            activePctOffsets.add(pctOffset);
+                            totalScannedPct += pctVal;
 
-                    if (labelCell === 'passed') {
-                        passedParts.passed = numVal;
-                    } else if (labelCell === 'n/a' || labelCell === 'na') {
-                        passedParts.na = numVal;
-                    } else if (labelCell === 'not tested' || labelCell === 'nottested') {
-                        passedParts.notTested = numVal;
-                    } else if (labelCell.includes('warning')) {
-                        passedParts.warning = numVal;
-                    } else if (numVal !== 0) {
-                        if (labelCell === 'failed') {
-                            failedVal = numVal;
-                        } else if (labelCell === 'blocked') {
-                            blockedVal = numVal;
-                        } else if (labelCell.includes('incomplete') || labelCell.includes('in-complete')) {
-                            inCompletedVal = numVal;
+                            if (statusKey === 'passed' || statusKey === 'na' || statusKey === 'notTested' || statusKey === 'warning') {
+                                passedParts[statusKey] += pctVal;
+                            } else if (statusKey === 'failed') {
+                                failedVal += pctVal;
+                            } else if (statusKey === 'blocked') {
+                                blockedVal += pctVal;
+                            } else if (statusKey === 'incomplete') {
+                                inCompletedVal += pctVal;
+                            }
+
+                            const countVal = parseTcCountCell(row[c + countOffset]);
+                            if (countVal !== null) {
+                                validCountOffsets.add(countOffset);
+                                totalScannedCount += countVal;
+
+                                if (statusKey === 'passed' || statusKey === 'na' || statusKey === 'notTested' || statusKey === 'warning') {
+                                    passedCounts[statusKey] += countVal;
+                                } else if (statusKey === 'failed') {
+                                    failedCount += countVal;
+                                } else if (statusKey === 'blocked') {
+                                    blockedCount += countVal;
+                                } else if (statusKey === 'incomplete') {
+                                    inCompletedCount += countVal;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (let j = 2; j < row.length; j++) {
+                        const numVal = parseTcPctCell(row[j]);
+                        if (numVal === null) continue;
+
+                        const statusKey = classifyTcStatusLabel(row[j - 2]);
+                        if (!statusKey) continue;
+
+                        totalScannedPct += numVal;
+
+                        if (statusKey === 'passed' || statusKey === 'na' || statusKey === 'notTested' || statusKey === 'warning') {
+                            passedParts[statusKey] = numVal;
+                        } else if (numVal !== 0) {
+                            if (statusKey === 'failed') {
+                                failedVal = numVal;
+                            } else if (statusKey === 'blocked') {
+                                blockedVal = numVal;
+                            } else if (statusKey === 'incomplete') {
+                                inCompletedVal = numVal;
+                            }
                         }
                     }
                 }
             }
 
-            const totalScannedRounded = Number(totalScannedPct.toFixed(2));
-            const warning = totalScannedRounded < 100
+            const divisor = isMultiCol ? (activePctOffsets.size || 1) : 1;
+            const totalScannedRounded = Number((totalScannedPct / divisor).toFixed(2));
+            const threshold = isMultiCol ? 99.9 : 100;
+            const warning = totalScannedRounded < threshold
                 ? `Total scanned % in TC file is ${totalScannedRounded}% (less than 100%)`
                 : '';
 
-            const totalPassed = Number((passedParts.passed + passedParts.na + passedParts.notTested + passedParts.warning).toFixed(2));
+            let totalPassed = 0;
+            const canUseCounts =
+                isMultiCol &&
+                activePctOffsets.size > 0 &&
+                validCountOffsets.size === activePctOffsets.size &&
+                totalScannedCount > 0;
+
+            if (canUseCounts) {
+                const totalPassedCount = passedCounts.passed + passedCounts.na + passedCounts.notTested + passedCounts.warning;
+                totalPassed = Number(((totalPassedCount / totalScannedCount) * 100).toFixed(2));
+                failedVal = Number(((failedCount / totalScannedCount) * 100).toFixed(2));
+                blockedVal = Number(((blockedCount / totalScannedCount) * 100).toFixed(2));
+                inCompletedVal = Number(((inCompletedCount / totalScannedCount) * 100).toFixed(2));
+            } else {
+                totalPassed = Number(((passedParts.passed + passedParts.na + passedParts.notTested + passedParts.warning) / divisor).toFixed(2));
+                failedVal = Number((failedVal / divisor).toFixed(2));
+                blockedVal = Number((blockedVal / divisor).toFixed(2));
+                inCompletedVal = Number((inCompletedVal / divisor).toFixed(2));
+            }
+
             const totalKnown = Number((totalPassed + failedVal + blockedVal + inCompletedVal).toFixed(2));
 
-            if (totalKnown > 0 && totalKnown < 100 && inCompletedVal === 0) {
+            if (totalKnown > 0 && totalKnown < threshold && inCompletedVal === 0) {
                 inCompletedVal = Number((100 - totalKnown).toFixed(2));
             }
 
@@ -1313,7 +1456,7 @@ export default function App() {
         }
     };
 
-    const resolveTcMappings = async (tcsList, folderLink, token, existingFiles = null, existingTabsMap = null) => {
+    const resolveTcMappings = async (tcsList, folderLink, token, existingFiles = null, existingTabsMap = null, forceRefreshTabs = true) => {
         let files = existingFiles && existingFiles.length > 0 ? existingFiles : [];
         if (files.length === 0 && folderLink && folderLink.includes('drive.google.com')) {
             files = await fetchSpreadsheetsInFolder(folderLink, token);
@@ -1369,8 +1512,11 @@ export default function App() {
         });
 
         for (const fileId of fileIdsToLoadTabs) {
-            if (!tabsCache[fileId]) {
-                tabsCache[fileId] = await fetchTabsForSpreadsheet(fileId, token);
+            if (forceRefreshTabs || !tabsCache[fileId]) {
+                const freshTabs = await fetchTabsForSpreadsheet(fileId, token);
+                if (freshTabs.length > 0 || !tabsCache[fileId]) {
+                    tabsCache[fileId] = freshTabs;
+                }
             }
         }
         setDriveFileTabsMap(tabsCache);
@@ -1420,6 +1566,9 @@ export default function App() {
                 matchedTab = tc._preferredTab;
             } else {
                 matchedTab = findBestTabMatch(tc.name, tabs, selectedFile ? selectedFile.name : '');
+                if (tc._preferredTab && tabs.length > 0) {
+                    saveTcMappingToCache(projectKeyUpper, tc.name, tc.selectedFileId, matchedTab);
+                }
             }
             const { _preferredTab, ...cleanTc } = tc;
             return { ...cleanTc, selectedTab: matchedTab };
@@ -1504,7 +1653,7 @@ export default function App() {
             }
 
             const { resolved, files } = await resolveTcMappings(foundTcs, folderLink, token);
-            setIsTcMappingAccordionOpen(true);
+            setIsTcMappingModalOpen(true);
             hideLoadingToast();
             showToast(`Loaded ${resolved.length} TCs and ${files.length} files from Drive.`, 'success');
         } catch (err) {
@@ -1525,12 +1674,17 @@ export default function App() {
         }
 
         let tabs = driveFileTabsMap[newFileId];
-        if (!tabs) {
-            try {
-                const token = await getGoogleTokenAsync();
-                tabs = await fetchTabsForSpreadsheet(newFileId, token);
-                setDriveFileTabsMap(prev => ({ ...prev, [newFileId]: tabs }));
-            } catch (err) {
+        try {
+            const token = await getGoogleTokenAsync();
+            const freshTabs = await fetchTabsForSpreadsheet(newFileId, token);
+            if (freshTabs.length > 0) {
+                tabs = freshTabs;
+                setDriveFileTabsMap(prev => ({ ...prev, [newFileId]: freshTabs }));
+            } else if (!tabs) {
+                tabs = [];
+            }
+        } catch (err) {
+            if (!tabs) {
                 showToast("Failed to load tabs for selected file.", 'error');
                 return;
             }
@@ -1589,7 +1743,6 @@ export default function App() {
         try {
             const keys = projectKeysStr.split(',').map(k => k.trim()).filter(Boolean);
             const statusSet = new Set();
-            const parentsMap = new Map();
             const issueTypeSet = new Set();
 
             try {
@@ -1628,7 +1781,7 @@ export default function App() {
                         if (bData && bData.values && bData.values.length > 0) {
                             const fetchedBoards = bData.values.map(b => ({ id: b.id, name: b.name }));
                             setAvailableBoards(fetchedBoards);
-                            setSelectedBoardId(String(fetchedBoards[0].id));
+                            setSelectedBoardId(prev => (!isAuto || !prev ? String(fetchedBoards[0].id) : prev));
                             setCustomReportName(prev => (!isAuto || !prev.trim() ? fetchedBoards[0].name : prev));
                         } else {
                             setAvailableBoards([]);
@@ -1637,63 +1790,13 @@ export default function App() {
                 } catch (e) {
                     console.warn("Could not load boards for project:", e);
                 }
-
-                try {
-                    const eRes = await fetchWithJiraAuth(`https://api.atlassian.com/ex/jira/${jiraCloudId}/rest/api/3/search/jql`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                        body: JSON.stringify({ jql: `project = "${key}" AND issuetype = Epic`, maxResults: 100, fields: ["summary"] })
-                    });
-                    if (eRes.ok) {
-                        const eData = await eRes.json();
-                        eData.issues?.forEach(iss => parentsMap.set(iss.key, iss.fields?.summary || iss.key));
-                    }
-                } catch (e) { }
             }
 
-            try {
-                let tagSet = new Set();
-                let collectedMeta = [];
-                let jHasMore = true;
-                let currentToken = null;
-                const keysStr = keys.map(k => `"${k}"`).join(',');
-                const tagJql = `project in (${keysStr}) ORDER BY created DESC`;
-
-                while (jHasMore) {
-                    const payload = {
-                        jql: tagJql,
-                        maxResults: 100,
-                        fields: ["summary", "status", "priority", "issuetype"]
-                    };
-                    if (currentToken) payload.nextPageToken = currentToken;
-
-                    const tRes = await fetchWithJiraAuth(`https://api.atlassian.com/ex/jira/${jiraCloudId}/rest/api/3/search/jql`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                        body: JSON.stringify(payload)
-                    });
-
-                    if (tRes.ok) {
-                        const d = await tRes.json();
-                        const items = d.issues || d.values || [];
-                        const meta = extractIssueMetadata(items);
-                        collectedMeta.push(...meta);
-                        meta.forEach(m => tagSet.add(m.tag));
-
-                        if (d.nextPageToken && items.length > 0) currentToken = d.nextPageToken;
-                        else jHasMore = false;
-                    } else {
-                        jHasMore = false;
-                    }
-                }
-
-                setScannedJiraIssues(collectedMeta);
-
-                if (tagSet.size > 0) {
-                    registerTags(Array.from(tagSet));
-                }
-            } catch (e) {
-                console.error("Error while loading tags:", e);
+            if (selectedTaskKey && selectedTaskKey.length > 0) {
+                await syncSubTaskMetadata(selectedTaskKey);
+            } else {
+                setScannedJiraIssues([]);
+                setJiraTagsList([]);
             }
 
             if (issueTypeSet.size > 0) {
@@ -1703,8 +1806,6 @@ export default function App() {
             if (statusSet.size > 0) {
                 registerStatusesToFilters(Array.from(statusSet));
             }
-
-            setJiraParents(Array.from(parentsMap.entries()).map(([key, name]) => ({ key, name })));
 
             if (!isAuto) {
                 hideLoadingToast();
@@ -1732,7 +1833,7 @@ export default function App() {
             const matchPriority = !!checkedPrioritiesMap[item.priority];
 
             if (matchStatus && matchType && matchPriority) {
-                validTags.add(item.tag);
+                item.tags.forEach(t => validTags.add(t));
             }
         });
 
@@ -1742,6 +1843,30 @@ export default function App() {
         }
         return sorted;
     }, [scannedJiraIssues, checkedJiraB, checkedIssueTypesMap, checkedPrioritiesMap, jiraTagsList]);
+
+    const statusPillList = Array.from(new Set(jiraStatuses.map(cleanStatusName)));
+    const activeStatusCount = statusPillList.filter(s => !!checkedJiraB[s]).length;
+    const activeIssueTypesCount = jiraIssueTypesList.filter(t => !!checkedIssueTypesMap[t]).length;
+    const activePrioritiesCount = jiraPrioritiesList.filter(p => !!checkedPrioritiesMap[p]).length;
+    const activeTagsCount = filteredJiraTagsList.filter(t => !!checkedJiraTagsMap[t]).length;
+
+    const unmatchedTcsCount = inProgressTcs.filter(tc => !tc.selectedFileId || !tc.selectedTab).length;
+    const mappedTcsCount = inProgressTcs.length - unmatchedTcsCount;
+
+    const filteredModalTcs = useMemo(() => {
+        return inProgressTcs
+            .map((tc, originalIndex) => ({ tc, originalIndex }))
+            .filter(({ tc }) => {
+                if (tcMappingFilter === 'unmatched' && tc.selectedFileId && tc.selectedTab) {
+                    return false;
+                }
+                if (tcMappingSearch.trim()) {
+                    const q = tcMappingSearch.trim().toLowerCase();
+                    return tc.name.toLowerCase().includes(q) || tc.status.toLowerCase().includes(q);
+                }
+                return true;
+            });
+    }, [inProgressTcs, tcMappingFilter, tcMappingSearch]);
 
     const toggleAllIssueTypes = (selectAll) => {
         const newMap = {};
@@ -1829,14 +1954,14 @@ export default function App() {
     const handleAddScope = () => {
         const val = newScopeInput.trim();
         if (val && !scopesList.some(s => s.toLowerCase() === val.toLowerCase())) {
-            setScopesList(prev => sortScopes([...prev, val]));
+            setCustomScopes(prev => [...prev, val]);
             setCheckedScopesMap(prev => ({ ...prev, [val]: true }));
             setNewScopeInput('');
         }
     };
 
     const handleDeleteScope = (scope) => {
-        setScopesList(prev => prev.filter(s => s !== scope));
+        setCustomScopes(prev => prev.filter(s => s !== scope));
         setCheckedScopesMap(prev => {
             const next = { ...prev };
             delete next[scope];
@@ -1875,6 +2000,13 @@ export default function App() {
         const qcNamesInput = qcNames.trim();
         const versionGameInput = versionGame.trim();
         const versionAppInput = versionApp.trim();
+        const rawCocosInput = cocosVersion.trim().replace(/^cocos\s*:?\s*/i, '');
+        const normalizedCocosVersion = rawCocosInput
+            .split('/')
+            .map(v => v.trim())
+            .filter(v => v && v.toLowerCase() !== 'v')
+            .map(v => (v.toLowerCase().startsWith('v') ? 'v' + v.slice(1) : 'v' + v))
+            .join('/');
         const sheetTabNameInput = sheetTabName;
         const isAppRequired = chkWebapp || chkApptek;
         const selectedScopes = scopesList.filter(scope => checkedScopesMap[scope] === undefined ? false : checkedScopesMap[scope]);
@@ -1891,11 +2023,23 @@ export default function App() {
         if (!sheetTabNameInput || sheetTabNameInput.length === 0) errors.push("Sheet Tab Name");
         if (!qcNamesInput) errors.push("QC Team");
         if (!versionGameInput) errors.push("Game Version");
+        if (!normalizedCocosVersion) errors.push("Game Engine (Cocos)");
         if (isAppRequired && !versionAppInput) errors.push("App Version");
+        if (!chkIframe && !chkWebapp && !chkApptek && !chkPreprod) errors.push("Platforms & Links (at least 1)");
         if (selectedScopes.length === 0) errors.push("Scope of Testing (at least 1)");
+        if (!selectedTaskKey || selectedTaskKey.length === 0) errors.push("Target Task / [QC] Bugs List");
 
-        if (activeTabMode === 'hierarchy' && (!selectedTaskKey || selectedTaskKey.length === 0)) {
-            errors.push("Target Task / [QC] Bugs List");
+        if (statusPillList.length > 0 && activeStatusCount === 0) {
+            errors.push("Jira Statuses (at least 1)");
+        }
+        if (jiraIssueTypesList.length > 0 && activeIssueTypesCount === 0) {
+            errors.push("Worktypes (at least 1)");
+        }
+        if (jiraPrioritiesList.length > 0 && activePrioritiesCount === 0) {
+            errors.push("Priorities (at least 1)");
+        }
+        if (filteredJiraTagsList.length > 0 && activeTagsCount === 0) {
+            errors.push("Tags [Type] (at least 1)");
         }
 
         setFormErrors(errors);
@@ -1908,6 +2052,7 @@ export default function App() {
             else if (errors.includes("Report Name") && reportNameRef.current) reportNameRef.current.focus();
             else if (errors.includes("QC Team") && qcTeamRef.current) qcTeamRef.current.focus();
             else if (errors.includes("Game Version") && gameVersionRef.current) gameVersionRef.current.focus();
+            else if (errors.includes("Game Engine (Cocos)") && cocosVersionRef.current) cocosVersionRef.current.focus();
             else if (errors.includes("App Version") && appVersionRef.current) appVersionRef.current.focus();
             return;
         }
@@ -1918,7 +2063,8 @@ export default function App() {
             let finalGameId = projectKeysInput[0];
             const urlInput = "https://docs.google.com/spreadsheets/d/1XF2bOLyXoVM3Py6qYBidSe1tcfOqMuuwg14wnLVf1lA/edit?gid=45247494#gid=45247494";
 
-            setOutputReport('');
+            setReportSections([]);
+            setEditingSectionId(null);
             showToast('Authenticating with Google...', 'loading');
 
             let token = '';
@@ -2104,7 +2250,8 @@ export default function App() {
 
                 if (detectedInProgressTcs.length > 0 && rawSheetItems.length > 0) {
                     showToast('Auto-matching & reading detailed % from TC sheets...', 'loading');
-                    const { resolved: activeMappings } = await resolveTcMappings(detectedInProgressTcs, autoTestcaseLink, token);
+                    const { resolved: activeMappings, files: resolvedFiles } = await resolveTcMappings(detectedInProgressTcs, autoTestcaseLink, token);
+                    const fileList = resolvedFiles && resolvedFiles.length > 0 ? resolvedFiles : driveFolderFiles;
                     const breakdownCache = {};
                     const tcPercentageWarnings = [];
                     let hasUnmatched = false;
@@ -2117,9 +2264,11 @@ export default function App() {
                         );
 
                         if (mappedTc && mappedTc.selectedFileId && mappedTc.selectedTab) {
-                            const cacheKey = `${mappedTc.selectedFileId}___${mappedTc.selectedTab}`;
+                            const matchedFile = fileList.find(f => f.id === mappedTc.selectedFileId);
+                            const isMultiCol = isMultiColumnTcFile(matchedFile ? matchedFile.name : '', mappedTc.selectedTab, item.name);
+                            const cacheKey = `${mappedTc.selectedFileId}___${mappedTc.selectedTab}___${isMultiCol ? 'multi' : 'single'}`;
                             if (breakdownCache[cacheKey] === undefined) {
-                                breakdownCache[cacheKey] = await fetchTcBreakdownFromTab(mappedTc.selectedFileId, mappedTc.selectedTab, token);
+                                breakdownCache[cacheKey] = await fetchTcBreakdownFromTab(mappedTc.selectedFileId, mappedTc.selectedTab, token, isMultiCol);
                             }
                             const result = breakdownCache[cacheKey];
                             if (result.text) {
@@ -2138,37 +2287,50 @@ export default function App() {
                     }
 
                     if (hasUnmatched) {
-                        setIsTcMappingAccordionOpen(true);
+                        setTcMappingFilter('unmatched');
+                        setIsTcMappingModalOpen(true);
                     }
                 }
 
-                if (rawSheetItems.length > 0) {
-                    let normalizedItems = rawSheetItems.map(item => {
-                        let lower = item.name.toLowerCase();
-                        let finalName = item.name;
+                if (rawSheetItems.length > 0) {let normalizedItems = rawSheetItems.map(item => {
+                        let cleanedName = (item.name || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim();
+                        let lower = cleanedName.toLowerCase();
+                        let compact = lower.replace(/[^a-z0-9]/g, '');
+                        let hasPc = /(^|[^a-z0-9])pc([^a-z0-9]|$)/.test(lower);
+                        let finalName = cleanedName;
                         let prefix = "";
-                        if (lower.includes("common behaviour")) prefix = "Common Behaviour";
-                        else if (lower.includes("compatibility")) prefix = "Compatibility";
-                        else if (lower.includes("interruption")) prefix = "Interruption";
+                        if (compact.includes("commonbehaviour") || compact.includes("commonbehavior")) prefix = "Common Behaviour";
+                        else if (compact.includes("compatibility") || compact.includes("compat")) prefix = "Compatibility";
+                        else if (compact.includes("interruption")) prefix = "Interruption";
+                        else if (
+                            compact.includes("bettinghistoryautodelete") ||
+                            compact.includes("bethistoryautodelete") ||
+                            /^autodelete($|webapp|iframe|app|ios|android|pc|on)/.test(compact)
+                        ) prefix = "Betting History Auto-Delete";
                         else if (lower.includes("uat")) prefix = "UAT";
 
                         if (prefix && prefix !== "UAT") {
-                            let type = lower.includes("webapp") ? "Webapp" : (lower.includes("iframe") ? "Iframe" : "App");
-                            let os = lower.includes("ios") ? "iOS" : (lower.includes("android") ? "Android" : (lower.includes("pc") ? "PC" : ""));
-                            let browser = lower.includes("safari") ? "Safari" : (lower.includes("chrome") ? "Chrome" : "");
-                            if (prefix === "Interruption" && !lower.includes("app")) type = "Iframe";
-                            if (prefix === "Compatibility" && !lower.includes("app")) type = "Iframe";
-                            if (lower.includes("pc")) type = "Iframe";
+                            let type = compact.includes("webapp") ? "Webapp" : (compact.includes("iframe") ? "Iframe" : "App");
+                            let os = compact.includes("ios") ? "iOS" : (compact.includes("android") ? "Android" : (hasPc ? "PC" : ""));
+                            let browser = compact.includes("safari") ? "Safari" : (compact.includes("chrome") ? "Chrome" : "");
+                            if (prefix === "Interruption" && !compact.includes("app")) type = "Iframe";
+                            if (prefix === "Compatibility" && !compact.includes("app")) type = "Iframe";
+                            if (hasPc) type = "Iframe";
                             if (type === "Iframe" && os === "Android" && !browser) browser = "Chrome";
                             if (type === "Webapp" && os === "Android" && !browser) browser = "Chrome";
                             if (os) {
                                 if (browser) finalName = prefix + " " + type + " on " + os + " " + browser;
                                 else finalName = prefix + " " + type + " on " + os;
+                            } else if (prefix === "Betting History Auto-Delete") {
+                                let hasType = compact.includes("webapp") || compact.includes("iframe") || compact.includes("app");
+                                finalName = hasType ? prefix + " " + type : prefix;
                             }
                         } else if (prefix === "UAT") {
-                            if (lower.includes("iframe")) finalName = "UAT Iframe";
-                            else if (lower.includes("app") && !lower.includes("webapp")) finalName = "UAT App";
+                            if (compact.includes("iframe")) finalName = "UAT Iframe";
+                            else if (compact.includes("app") && !compact.includes("webapp")) finalName = "UAT App";
                             else finalName = "UAT";
+                        } else if (/\bauto[\s\u2010-\u2015\u2212-]*delete\b/i.test(finalName)) {
+                            finalName = finalName.replace(/\bauto[\s\u2010-\u2015\u2212-]*delete\b/gi, "Auto-Delete");
                         }
                         return { ...item, name: finalName };
                     });
@@ -2181,12 +2343,13 @@ export default function App() {
                     });
 
                     let globalMergedLines = [];
-                    const prefixes = ['Common Behaviour', 'Compatibility', 'Interruption', 'UAT'];
+                    const prefixes = ['Common Behaviour', 'Compatibility', 'Interruption', 'Betting History Auto-Delete', 'UAT'];
 
                     for (const gKey in valueGroups) {
                         let subGroupItems = [...valueGroups[gKey]];
                         const currentStatusKey = subGroupItems[0].statusKey;
                         const currentDisplayValue = subGroupItems[0].displayValue;
+                        const isInProgress = currentStatusKey === 'IN PROGRESS';
 
                         prefixes.forEach(prefix => {
                             let currentPrefixItems = subGroupItems.filter(item => item.name.toLowerCase().startsWith(prefix.toLowerCase()));
@@ -2211,7 +2374,7 @@ export default function App() {
                             }
                             let parsedItems = currentPrefixItems.map(item => {
                                 let remainder = item.name.slice(prefix.length).trim();
-                                let words = remainder.split(' ');
+                                let words = remainder.split(/\s+/);
                                 let type = words[0];
                                 let combo = words.slice(1).join(' ');
                                 return { item, type, combo };
@@ -2230,51 +2393,66 @@ export default function App() {
                                 if (prefix === "Common Behaviour") {
                                     if (type === "Webapp") {
                                         if (combos.includes("on Android Chrome") && combos.includes("on iOS Chrome") && combos.includes("on iOS Safari")) {
-                                            mergedName = "Common Behaviour Webapp";
+                                            mergedName = isInProgress ? "Common Behaviour Webapp on iOS/Android" : "Common Behaviour Webapp";
                                             itemsToMerge = pList.filter(p => ["on Android Chrome", "on iOS Chrome", "on iOS Safari"].includes(p.combo)).map(p => p.item);
                                         } else if (combos.includes("on iOS Chrome") && combos.includes("on iOS Safari")) {
-                                            mergedName = "Common Behaviour Webapp on iOS";
+                                            mergedName = isInProgress ? "Common Behaviour Webapp on iOS Safari/Chrome" : "Common Behaviour Webapp on iOS";
                                             itemsToMerge = pList.filter(p => ["on iOS Chrome", "on iOS Safari"].includes(p.combo)).map(p => p.item);
                                         }
                                     } else if (type === "App") {
                                         if (combos.includes("on Android") && combos.includes("on iOS")) {
-                                            mergedName = "Common Behaviour App";
+                                            mergedName = isInProgress ? "Common Behaviour App iOS/Android" : "Common Behaviour App";
                                             itemsToMerge = pList.filter(p => ["on Android", "on iOS"].includes(p.combo)).map(p => p.item);
                                         }
                                     }
                                 } else if (prefix === "Compatibility") {
                                     if (type === "Iframe") {
                                         if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome") && combos.includes("on Android Chrome")) {
-                                            mergedName = "Compatibility Iframe";
+                                            mergedName = isInProgress ? "Compatibility Iframe on iOS/Android" : "Compatibility Iframe";
                                             itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome", "on Android Chrome"].includes(p.combo)).map(p => p.item);
                                         } else if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome")) {
-                                            mergedName = "Compatibility Iframe on iOS";
+                                            mergedName = isInProgress ? "Compatibility Iframe on iOS Safari/Chrome" : "Compatibility Iframe on iOS";
                                             itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome"].includes(p.combo)).map(p => p.item);
                                         }
                                     } else if (type === "App") {
                                         if (combos.includes("on iOS") && combos.includes("on Android")) {
-                                            mergedName = "Compatibility App";
+                                            mergedName = isInProgress ? "Compatibility App iOS/Android" : "Compatibility App";
                                             itemsToMerge = pList.filter(p => ["on iOS", "on Android"].includes(p.combo)).map(p => p.item);
                                         }
                                     }
                                 } else if (prefix === "Interruption") {
                                     if (type === "Iframe") {
                                         if (combos.includes("on PC") && combos.includes("on iOS Safari") && combos.includes("on iOS Chrome") && combos.includes("on Android Chrome")) {
-                                            mergedName = "Interruption Iframe";
+                                            mergedName = isInProgress ? "Interruption Iframe on PC/iOS/Android" : "Interruption Iframe";
                                             itemsToMerge = pList.filter(p => ["on PC", "on iOS Safari", "on iOS Chrome", "on Android Chrome"].includes(p.combo)).map(p => p.item);
                                         } else if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome") && combos.includes("on Android Chrome")) {
                                             mergedName = "Interruption Iframe on iOS/Android";
                                             itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome", "on Android Chrome"].includes(p.combo)).map(p => p.item);
                                         } else if (combos.includes("on PC") && combos.includes("on iOS Safari") && combos.includes("on iOS Chrome")) {
-                                            mergedName = "Interruption Iframe on PC/iOS";
+                                            mergedName = isInProgress ? "Interruption Iframe on PC/iOS Safari/Chrome" : "Interruption Iframe on PC/iOS";
                                             itemsToMerge = pList.filter(p => ["on PC", "on iOS Safari", "on iOS Chrome"].includes(p.combo)).map(p => p.item);
                                         } else if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome")) {
-                                            mergedName = "Interruption Iframe on iOS";
+                                            mergedName = isInProgress ? "Interruption Iframe on iOS Safari/Chrome" : "Interruption Iframe on iOS";
                                             itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome"].includes(p.combo)).map(p => p.item);
                                         }
                                     } else if (type === "App") {
                                         if (combos.includes("on iOS") && combos.includes("on Android")) {
-                                            mergedName = "Interruption App";
+                                            mergedName = isInProgress ? "Interruption App iOS/Android" : "Interruption App";
+                                            itemsToMerge = pList.filter(p => ["on iOS", "on Android"].includes(p.combo)).map(p => p.item);
+                                        }
+                                    }
+                                } else if (prefix === "Betting History Auto-Delete") {
+                                    if (type === "Webapp" || type === "Iframe") {
+                                        if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome") && combos.includes("on Android Chrome")) {
+                                            mergedName = isInProgress ? `Betting History Auto-Delete ${type} on iOS/Android` : `Betting History Auto-Delete ${type}`;
+                                            itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome", "on Android Chrome"].includes(p.combo)).map(p => p.item);
+                                        } else if (combos.includes("on iOS Safari") && combos.includes("on iOS Chrome")) {
+                                            mergedName = isInProgress ? `Betting History Auto-Delete ${type} on iOS Safari/Chrome` : `Betting History Auto-Delete ${type} on iOS`;
+                                            itemsToMerge = pList.filter(p => ["on iOS Safari", "on iOS Chrome"].includes(p.combo)).map(p => p.item);
+                                        }
+                                    } else if (type === "App") {
+                                        if (combos.includes("on iOS") && combos.includes("on Android")) {
+                                            mergedName = isInProgress ? "Betting History Auto-Delete App iOS/Android" : "Betting History Auto-Delete App";
                                             itemsToMerge = pList.filter(p => ["on iOS", "on Android"].includes(p.combo)).map(p => p.item);
                                         }
                                     }
@@ -2287,26 +2465,73 @@ export default function App() {
                                     stage1Items = stage1Items.concat(pList.map(p => p.item));
                                 }
                             }
-                            if (prefix === "Common Behaviour") {
-                                let wItem = stage1Items.find(i => i.name === "Common Behaviour Webapp");
-                                let aItem = stage1Items.find(i => i.name === "Common Behaviour App");
-                                if (wItem && aItem) {
-                                    stage1Items = stage1Items.filter(i => i !== wItem && i !== aItem);
-                                    stage1Items.push({ name: "Common Behaviour Webapp/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(wItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                            if (!isInProgress) {
+                                if (prefix === "Common Behaviour") {
+                                    let wItem = stage1Items.find(i => i.name === "Common Behaviour Webapp");
+                                    let aItem = stage1Items.find(i => i.name === "Common Behaviour App");
+                                    if (wItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== wItem && i !== aItem);
+                                        stage1Items.push({ name: "Common Behaviour Webapp/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(wItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Compatibility") {
+                                    let iItem = stage1Items.find(i => i.name === "Compatibility Iframe");
+                                    let aItem = stage1Items.find(i => i.name === "Compatibility App");
+                                    if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Compatibility Iframe/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Interruption") {
+                                    let iItem = stage1Items.find(i => i.name === "Interruption Iframe");
+                                    let aItem = stage1Items.find(i => i.name === "Interruption App");
+                                    if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Interruption Iframe/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Betting History Auto-Delete") {
+                                    let wItem = stage1Items.find(i => i.name === "Betting History Auto-Delete Webapp");
+                                    let iItem = stage1Items.find(i => i.name === "Betting History Auto-Delete Iframe");
+                                    let aItem = stage1Items.find(i => i.name === "Betting History Auto-Delete App");
+                                    if (wItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== wItem && i !== aItem);
+                                        stage1Items.push({ name: "Betting History Auto-Delete Webapp/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(wItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    } else if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Betting History Auto-Delete Iframe/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
                                 }
-                            } else if (prefix === "Compatibility") {
-                                let iItem = stage1Items.find(i => i.name === "Compatibility Iframe");
-                                let aItem = stage1Items.find(i => i.name === "Compatibility App");
-                                if (iItem && aItem) {
-                                    stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
-                                    stage1Items.push({ name: "Compatibility Iframe/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
-                                }
-                            } else if (prefix === "Interruption") {
-                                let iItem = stage1Items.find(i => i.name === "Interruption Iframe");
-                                let aItem = stage1Items.find(i => i.name === "Interruption App");
-                                if (iItem && aItem) {
-                                    stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
-                                    stage1Items.push({ name: "Interruption Iframe/App", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                            } else {
+                                if (prefix === "Common Behaviour") {
+                                    let wItem = stage1Items.find(i => i.name === "Common Behaviour Webapp on iOS/Android");
+                                    let aItem = stage1Items.find(i => i.name === "Common Behaviour App iOS/Android");
+                                    if (wItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== wItem && i !== aItem);
+                                        stage1Items.push({ name: "Common Behaviour Webapp/App on iOS/Android", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(wItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Compatibility") {
+                                    let iItem = stage1Items.find(i => i.name === "Compatibility Iframe on iOS/Android");
+                                    let aItem = stage1Items.find(i => i.name === "Compatibility App iOS/Android");
+                                    if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Compatibility Iframe/App on iOS/Android", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Interruption") {
+                                    let iItem = stage1Items.find(i => i.name === "Interruption Iframe on iOS/Android");
+                                    let aItem = stage1Items.find(i => i.name === "Interruption App iOS/Android");
+                                    if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Interruption Iframe/App on iOS/Android", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
+                                } else if (prefix === "Betting History Auto-Delete") {
+                                    let wItem = stage1Items.find(i => i.name === "Betting History Auto-Delete Webapp on iOS/Android");
+                                    let iItem = stage1Items.find(i => i.name === "Betting History Auto-Delete Iframe on iOS/Android");
+                                    let aItem = stage1Items.find(i => i.name === "Betting History Auto-Delete App iOS/Android");
+                                    if (wItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== wItem && i !== aItem);
+                                        stage1Items.push({ name: "Betting History Auto-Delete Webapp/App on iOS/Android", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(wItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    } else if (iItem && aItem) {
+                                        stage1Items = stage1Items.filter(i => i !== iItem && i !== aItem);
+                                        stage1Items.push({ name: "Betting History Auto-Delete Iframe/App on iOS/Android", isMergedString: true, mergedVal: currentDisplayValue, rowOriginalIndex: Math.min(iItem.rowOriginalIndex, aItem.rowOriginalIndex), statusKey: currentStatusKey });
+                                    }
                                 }
                             }
                             subGroupItems = subGroupItems.concat(stage1Items);
@@ -2373,21 +2598,12 @@ export default function App() {
                     ? `issuetype in (${activeTypes.map(t => `"${t}"`).join(',')})`
                     : `issuetype in (Bug, "Bug/Defect", Improvement, Question, Sub-task)`;
 
-                let finalJql = "";
+                const tasksJql = selectedTaskKey.map(k => `"${k}"`).join(',');
+                const finalJql = `parent in (${tasksJql}) AND ${typeClause} ORDER BY created DESC`;
 
-                if (activeTabMode === 'hierarchy') {
-                    const tasksJql = selectedTaskKey.map(k => `"${k}"`).join(',');
-                    finalJql = `parent in (${tasksJql}) AND ${typeClause} ORDER BY created DESC`;
-
-                    if (selectedEpicKey.length > 0) {
-                        const ep = epicOptions.find(e => e.value === selectedEpicKey[0]);
-                        if (ep) targetName = ep.label.replace(/\s*\([^)]*\)$/, '');
-                    }
-                } else {
-                    let jqlString = `${typeClause}`;
-                    if (selectedParent !== 'All') jqlString += ` AND (parent = "${selectedParent}" OR "Epic Link" = "${selectedParent}")`;
-                    jqlString += ` ORDER BY created DESC`;
-                    finalJql = `project in (${projectKeysInput.map(k => `"${k}"`).join(',')}) AND ${jqlString}`;
+                if (selectedEpicKey.length > 0) {
+                    const ep = epicOptions.find(e => e.value === selectedEpicKey[0]);
+                    if (ep) targetName = ep.label.replace(/\s*\([^)]*\)$/, '');
                 }
 
                 const issueMap = new Map();
@@ -2470,11 +2686,16 @@ export default function App() {
 
                     if (isValidStatus) {
                         const summary = issue.fields.summary || '';
-                        const bracketMatch = summary.match(/\[([^\]]+)\]/);
-                        const tag = bracketMatch ? bracketMatch[1].trim().toUpperCase() : 'OTHERS';
+                        const allTags = extractAllTags(summary);
 
-                        if (jiraTagsList.length > 0 && !checkedJiraTagsMap[tag]) {
-                            return;
+                        let tag = allTags[0];
+                        if (jiraTagsList.length > 0) {
+                            const matchedCheckedTags = allTags.filter(t => checkedJiraTagsMap[t]);
+                            if (matchedCheckedTags.length === 0) {
+                                return;
+                            }
+                            const scopeSet = new Set(scopesList.map(s => s.trim().toUpperCase()));
+                            tag = matchedCheckedTags.find(t => scopeSet.has(t)) || matchedCheckedTags[0];
                         }
 
                         let pName = (issue.fields.priority && issue.fields.priority.name) ? issue.fields.priority.name.trim() : 'Unknown';
@@ -2505,7 +2726,9 @@ export default function App() {
                         if (!typeContainers[groupKey]) typeContainers[groupKey] = {};
                         if (!typeContainers[groupKey][reportTag]) typeContainers[groupKey][reportTag] = {};
                         if (!typeContainers[groupKey][reportTag][pName]) typeContainers[groupKey][reportTag][pName] = [];
-                        typeContainers[groupKey][reportTag][pName].push({ key: issue.key, summary: summary.replace(/\[.*?\]/g, '').trim() });
+                        const cleanedSummary = summary.replace(/\[.*?\]/g, '').trim();
+                        const formattedSummary = cleanedSummary && !cleanedSummary.endsWith('.') ? `${cleanedSummary}.` : cleanedSummary;
+                        typeContainers[groupKey][reportTag][pName].push({ key: issue.key, summary: formattedSummary });
                     }
                 });
 
@@ -2534,7 +2757,7 @@ export default function App() {
                 let calculatedTicketStr = `${buildStatusCount} ${buildNoun}` + (buildStatusParts.length > 0 ? " (" + buildStatusParts.join(', ') + ")" : "");
 
                 let scopeText = selectedScopes.join(', ') || 'Logic UI, Interruption, Promotion, Sound, UI, Tutorial/Trial, Compatibility';
-                let summarySection = `\`\`\`\n——————————————————\nA. [SUMMARY]\n- Scope of testing: ${scopeText}.\n- Testing Status: ${testingStatus || 'In-testing'}\n- Build status: ${calculatedTicketStr} / Total: ${totalBoardTickets} ${totalNoun}\n`;
+                let summarySection = `A. [SUMMARY]\n- Scope of testing: ${scopeText}.\n- Testing Status: ${testingStatus || 'In-testing'}\n- Build status: ${calculatedTicketStr} / Total: ${totalBoardTickets} ${totalNoun}\n`;
                 finalReport = summarySection + finalReport;
 
                 if (hasOthersBug && !/^\s*\+\s*Adhoc:\s*Failed/im.test(finalReport)) {
@@ -2572,8 +2795,13 @@ export default function App() {
                                         const tickets = typeContainers['BUG'][tag][priority];
                                         jiraBody += `- ${priority}: ${tickets.length}\n`;
 
-                                        const isHighPriority = priority.toLowerCase().includes('high');
-                                        if (buildStatusCount <= 5 || isHighPriority) {
+                                        const pLower = priority.toLowerCase();
+                                        const isHighOrAbove =
+                                            pLower.includes('high') ||
+                                            pLower.includes('critical') ||
+                                            pLower.includes('highest');
+
+                                        if (buildStatusCount <= 5 || isHighOrAbove) {
                                             tickets.forEach(t => { jiraBody += `    + ${t.key} - ${t.summary}\n`; });
                                         }
                                     }
@@ -2583,7 +2811,6 @@ export default function App() {
                                 for (const pr in typeContainers['BUG'][tag]) {
                                     if (!effectivePrioritiesOrder.includes(pr)) printPriority(pr);
                                 }
-                                jiraBody += "——————————————————\n";
                                 sectionIndex++;
                             });
                         }
@@ -2608,8 +2835,13 @@ export default function App() {
                                     const tickets = priorityMapForType[priority];
                                     jiraBody += `- ${priority}: ${tickets.length}\n`;
 
-                                    const isHighPriority = priority.toLowerCase().includes('high');
-                                    if (buildStatusCount <= 5 || isHighPriority) {
+                                    const pLower = priority.toLowerCase();
+                                    const isHighOrAbove =
+                                        pLower.includes('high') ||
+                                        pLower.includes('critical') ||
+                                        pLower.includes('highest');
+
+                                    if (buildStatusCount <= 5 || isHighOrAbove) {
                                         tickets.forEach(t => { jiraBody += `    + ${t.key} - ${t.summary}\n`; });
                                     }
                                 }
@@ -2619,7 +2851,6 @@ export default function App() {
                             for (const pr in priorityMapForType) {
                                 if (!effectivePrioritiesOrder.includes(pr)) printPriority(pr);
                             }
-                            jiraBody += "——————————————————\n";
                             sectionIndex++;
                         }
                     }
@@ -2651,32 +2882,40 @@ export default function App() {
                 const vApp = versionAppInput.split('/').map(v => v.trim().toLowerCase().startsWith('v') ? v.trim() : 'v' + v.trim()).join('/');
                 customHeader += `Version App: ${vApp}\n`;
             }
-            let envParts = ["Iframe"];
+            if (normalizedCocosVersion) {
+                customHeader += `Game Engine: Cocos ${normalizedCocosVersion}\n`;
+            }
+            let envParts = [];
+            if (chkIframe) envParts.push("Iframe");
             if (chkWebapp) envParts.push("Webapp");
             if (chkApptek) envParts.push("App");
-            customHeader += `Env: ${envParts.join('/')} - Internal Staging\n`;
+            if (envParts.length > 0) {
+                customHeader += `Env: ${envParts.join('/')} - Internal Staging\n`;
+            }
 
             let linksCollected = [];
-            const validIframes = chkCustomIframe ? customIframesData.split('\n').map(l => l.trim()).filter(l => l !== "") : [];
-            if (validIframes.length > 0) {
-                let firstLineClean = validIframes[0].toLowerCase().replace(/^-\s*/, '');
-                if (firstLineClean.startsWith("iframe")) {
-                    let formattedBlock = validIframes.map((line, idx) => {
-                        if (idx === 0) return line.startsWith("-") ? line : "- " + line;
-                        if (line.startsWith("- ") || line.startsWith("+ ")) return "  " + line;
-                        return "  - " + line;
-                    }).join('\n');
-                    linksCollected.push(formattedBlock);
-                } else {
-                    let isNested = validIframes.length > 1 || validIframes[0].includes(":");
-                    if (isNested) {
-                        linksCollected.push("- Iframe:\n  - " + validIframes.join("\n  - "));
+            if (chkIframe) {
+                const validIframes = chkCustomIframe ? customIframesData.split('\n').map(l => l.trim()).filter(l => l !== "") : [];
+                if (validIframes.length > 0) {
+                    let firstLineClean = validIframes[0].toLowerCase().replace(/^-\s*/, '');
+                    if (firstLineClean.startsWith("iframe")) {
+                        let formattedBlock = validIframes.map((line, idx) => {
+                            if (idx === 0) return line.startsWith("-") ? line : "- " + line;
+                            if (line.startsWith("- ") || line.startsWith("+ ")) return "  " + line;
+                            return "  - " + line;
+                        }).join('\n');
+                        linksCollected.push(formattedBlock);
                     } else {
-                        linksCollected.push("- Iframe: " + validIframes[0]);
+                        let isNested = validIframes.length > 1 || validIframes[0].includes(":");
+                        if (isNested) {
+                            linksCollected.push("- Iframe:\n  - " + validIframes.join("\n  - "));
+                        } else {
+                            linksCollected.push("- Iframe: " + validIframes[0]);
+                        }
                     }
+                } else {
+                    linksCollected.push(`- Iframe: https://iframe-tektale.staging.enostd.gay/en/kts${finalGameId}/?token=xxx&c=USD&ru=https://internal-portal.enostd.gay/`);
                 }
-            } else {
-                linksCollected.push(`- Iframe: https://iframe-tektale.staging.enostd.gay/en/kts${finalGameId}/?token=xxx&c=USD&ru=https://internal-portal.enostd.gay/`);
             }
 
             if (chkPreprod) {
@@ -2750,15 +2989,33 @@ export default function App() {
                 const colStr = formatColumnList(arr);
                 notesSegment += `- There ${pendingCount === 1 ? 'is' : 'are'} ${pendingCount} pending ${pendingCount === 1 ? 'ticket' : 'tickets'} in the ${colStr} ${arr.length === 1 ? 'column' : 'columns'}\n`;
             }
-            notesSegment += `- QC: ${qcNamesInput || 'Victor, Anna, Khanh, Hien, ChinSu, Thea, Atomic'}\n\`\`\`\nQC sends the report today!`;
+            notesSegment += `- QC: ${qcNamesInput || 'Victor, Anna, Khanh, Hien, ChinSu, Thea, Atomic'}`;
 
-            let finalOutputString = customHeader + finalReport + "——————————————————\n";
-            if (hasJiraSection) {
-                finalOutputString += jiraReportSegment.replace(/(?:——————————————————\n)$/, "") + "——————————————————\n";
+            const cleanHeaderBody = customHeader.trim().replace(/\.00%/g, '%');
+            const cleanSummaryBody = finalReport.trim().replace(/\.00%/g, '%');
+            const cleanTicketsBody = hasJiraSection
+                ? jiraReportSegment.trim().replace(/\.00%/g, '%')
+                : '';
+            const cleanNotesBody = notesSegment.trim().replace(/\.00%/g, '%');
+
+            const builtSections = [
+                { id: 'header', title: 'Header & Links', content: cleanHeaderBody, original: cleanHeaderBody },
+                { id: 'summary', title: 'A. [SUMMARY]', content: cleanSummaryBody, original: cleanSummaryBody }
+            ];
+
+            if (cleanTicketsBody) {
+                builtSections.push({ id: 'tickets', title: 'B. [TICKETS]', content: cleanTicketsBody, original: cleanTicketsBody });
             }
-            finalOutputString += notesSegment;
 
-            setOutputReport(finalOutputString.trim().replace(/\.00%/g, '%'));
+            builtSections.push({
+                id: 'notes',
+                title: hasJiraSection ? 'C. [NOTES]' : 'B. [NOTES]',
+                content: cleanNotesBody,
+                original: cleanNotesBody
+            });
+
+            setReportSections(builtSections);
+            setEditingSectionId(null);
             hideLoadingToast();
             showToast("Report compiled successfully.", 'success');
 
@@ -2767,7 +3024,6 @@ export default function App() {
         }
     };
 
-    const statusPillList = Array.from(new Set(jiraStatuses.map(cleanStatusName)));
     const selectedScopesCount = scopesList.filter(s => !!checkedScopesMap[s]).length;
     const trimmedScopeInput = newScopeInput.trim();
     const scopeExists = scopesList.some(s => s.toLowerCase() === trimmedScopeInput.toLowerCase());
@@ -2775,50 +3031,22 @@ export default function App() {
     const filteredScopesList = trimmedScopeInput
         ? scopesList.filter(s => s.toLowerCase().includes(trimmedScopeInput.toLowerCase()))
         : scopesList;
-    const activeStatusCount = statusPillList.filter(s => !!checkedJiraB[s]).length;
-    const activeIssueTypesCount = jiraIssueTypesList.filter(t => !!checkedIssueTypesMap[t]).length;
-    const activePrioritiesCount = jiraPrioritiesList.filter(p => !!checkedPrioritiesMap[p]).length;
-    const activeTagsCount = filteredJiraTagsList.filter(t => !!checkedJiraTagsMap[t]).length;
     const boardOptions = availableBoards.map(b => ({ value: String(b.id), label: `${b.name} (${b.id})` }));
     const activeWorkspace = workspaces.find(ws => ws.id === jiraCloudId) || workspaces[0];
     const activeWorkspaceLabel = activeWorkspace ? `${activeWorkspace.name} (${extractDomain(activeWorkspace.url)})` : 'Select Workspace';
 
-    const handleSwitchMode = (mode) => {
-        setActiveTabMode(mode);
-        localStorage.setItem('qc_tool_mode', mode);
-    };
-
     return (
-        <div className="min-h-screen w-full bg-slate-100 text-slate-800 font-sans pb-20">
-            <header className="sticky top-0 z-30 w-full bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 py-2 shadow-sm">
+        <div className="min-h-screen w-full bg-slate-50 text-slate-800 font-sans pb-10">
+            <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-2">
                 <div className="w-full flex flex-wrap justify-between items-center gap-3">
                     <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                        <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                         </div>
                         <div>
                             <h1 className="text-sm font-extrabold text-slate-900 tracking-tight leading-tight">QC Report Tool</h1>
                             <p className="text-[10px] text-slate-500 font-medium">Internal Report Generator</p>
                         </div>
-                    </div>
-
-                    <div className="bg-slate-100 p-0.5 rounded-lg flex items-center border border-slate-200 w-fit">
-                        <button
-                            type="button"
-                            onClick={() => handleSwitchMode('classic')}
-                            className={`px-3 py-1 rounded-md text-xs font-bold transition-all duration-200 flex items-center gap-1.5 ${activeTabMode === 'classic' ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-800'}`}
-                        >
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h7" /></svg>
-                            Standard Flow
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleSwitchMode('hierarchy')}
-                            className={`px-3 py-1 rounded-md text-xs font-bold transition-all duration-200 flex items-center gap-1.5 ${activeTabMode === 'hierarchy' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
-                        >
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" /></svg>
-                            Tree Flow
-                        </button>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -2828,9 +3056,9 @@ export default function App() {
                                     type="button"
                                     title={activeWorkspaceLabel}
                                     onClick={() => setIsWorkspaceOpen(!isWorkspaceOpen)}
-                                    className="h-8 px-2.5 bg-slate-50 hover:bg-indigo-50/50 border border-slate-200 hover:border-indigo-300 rounded-lg text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 flex items-center gap-2 transition-all max-w-[240px]"
+                                    className="h-8 px-2.5 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/15 flex items-center gap-2 transition-all max-w-[240px]"
                                 >
-                                    <svg className="w-3.5 h-3.5 text-indigo-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
+                                    <svg className="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
                                     <span className="truncate">{activeWorkspaceLabel}</span>
                                     <svg className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${isWorkspaceOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" /></svg>
                                 </button>
@@ -2844,10 +3072,10 @@ export default function App() {
                                                     key={ws.id}
                                                     type="button"
                                                     onClick={() => handleWorkspaceSwitch(ws.id)}
-                                                    className={`w-full px-3 py-1.5 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${isSelected ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700 hover:bg-slate-50'}`}
+                                                    className={`w-full px-3 py-1.5 text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${isSelected ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50'}`}
                                                 >
                                                     <span className="truncate">{wsLabel}</span>
-                                                    {isSelected && <span className="text-indigo-600 text-[11px] shrink-0">✓</span>}
+                                                    {isSelected && <span className="text-blue-600 text-[11px] shrink-0">✓</span>}
                                                 </button>
                                             );
                                         })}
@@ -2857,16 +3085,16 @@ export default function App() {
                         )}
 
                         <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg">
-                            <span className={`w-2 h-2 rounded-full ${jiraToken && jiraCloudId ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]' : 'bg-slate-400'}`}></span>
+                            <span className={`w-2 h-2 rounded-full ${jiraToken && jiraCloudId ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
                             <span className="text-xs font-semibold text-slate-700 hidden sm:inline-block">
                                 {jiraToken && jiraCloudId ? "Jira Connected" : "Disconnected"}
                             </span>
                             {jiraToken && jiraCloudId ? (
-                                <button onClick={handleJiraDisconnect} className="text-[11px] px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-700 font-semibold rounded-md border border-slate-300 transition-all">
+                                <button onClick={handleJiraDisconnect} className="text-[11px] px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-600 font-semibold rounded-md border border-slate-200 hover:border-slate-300 transition-all">
                                     Disconnect
                                 </button>
                             ) : (
-                                <button onClick={initiateJiraSSO} className="text-xs px-2.5 py-0.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-md shadow-sm transition-all">
+                                <button onClick={initiateJiraSSO} className="text-xs px-2.5 py-0.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-md transition-all">
                                     Connect SSO
                                 </button>
                             )}
@@ -2875,249 +3103,192 @@ export default function App() {
                 </div>
             </header>
 
-            <div className="w-full px-4 pt-3 flex flex-col gap-4">
-                <main className="w-full grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-                    <section className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm flex flex-col gap-3">
-                        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                            <div className="flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-600 text-[11px] font-extrabold flex items-center justify-center border border-indigo-100">1</span>
+            <div className="w-full px-4 pt-4">
+                <main className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-7 flex flex-col gap-4">
+                        <section className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col gap-3">
+                            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                                <span className="w-5 h-5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold flex items-center justify-center border border-slate-200/80">1</span>
                                 <h2 className="text-xs font-bold text-slate-900">Data Sources</h2>
                             </div>
-                            {activeTabMode === 'hierarchy' && (
-                                <span className="text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold px-2 py-0.5 rounded-md">Tree Mode</span>
-                            )}
-                        </div>
 
-                        <div className="flex flex-col gap-2.5">
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-semibold text-slate-700">Studio <span className="text-rose-500">*</span></label>
-                                <div className="flex gap-1.5">
-                                    <div className="flex-1 min-w-0">
-                                        <SearchableDropdown
-                                            ref={projectKeyRef}
-                                            options={availableProjects}
-                                            value={sheetName}
-                                            onChange={val => {
-                                                if (val !== sheetName) {
-                                                    setSelectedEpicKey([]);
-                                                    setEpicOptions([]);
-                                                    setSelectedTaskKey([]);
-                                                    setEpicTasksList([]);
-                                                    setSelectedParent('All');
-                                                    setJiraParents([]);
-                                                    setAvailableBoards([]);
-                                                    setSelectedBoardId('');
-                                                }
-                                                setSheetName(val);
-                                                setFormErrors(prev => prev.filter(err => err !== "Project Key"));
-                                            }}
-                                            placeholder="Select Project Key (e.g. STR)..."
-                                            isError={formErrors.includes("Project Key")}
-                                        />
-                                    </div>
-                                    <button type="button" onClick={handleLoadStatuses} className="px-2.5 h-8 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all flex items-center gap-1 shrink-0">
-                                        <span>↻ Sync</span>
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
-                                <div className="flex gap-1.5 items-center">
-                                    <input
-                                        ref={boardIdRef}
-                                        type="text"
-                                        value={selectedBoardId}
-                                        onChange={e => {
-                                            const val = e.target.value;
-                                            setSelectedBoardId(val);
-                                            const matchedBoard = availableBoards.find(b => String(b.id) === val.trim());
-                                            if (matchedBoard?.name) {
-                                                setCustomReportName(matchedBoard.name);
-                                                setFormErrors(prev => prev.filter(err => err !== "Board ID" && err !== "Report Name"));
-                                            } else {
-                                                setFormErrors(prev => prev.filter(err => err !== "Board ID"));
-                                            }
-                                        }}
-                                        placeholder="Board ID..."
-                                        className={`w-28 shrink-0 h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Board ID") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600'}`}
-                                    />
-                                    <div className="flex-1 min-w-0">
-                                        <SearchableDropdown
-                                            options={boardOptions}
-                                            value={boardOptions.some(b => b.value === String(selectedBoardId)) ? String(selectedBoardId) : ''}
-                                            onChange={val => {
-                                                if (val) {
-                                                    setSelectedBoardId(val);
-                                                    const matchedBoard = availableBoards.find(b => String(b.id) === String(val));
-                                                    if (matchedBoard?.name) {
-                                                        setCustomReportName(matchedBoard.name);
-                                                    }
-                                                    setFormErrors(prev => prev.filter(err => err !== "Board ID" && err !== "Report Name"));
-                                                }
-                                            }}
-                                            placeholder={boardOptions.length > 0 ? "Select Board..." : "Select Board (Sync Studio)..."}
-                                            isError={formErrors.includes("Board ID")}
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-
-                            {activeTabMode === 'hierarchy' ? (
-                                <div className="flex flex-col gap-2 p-2.5 bg-indigo-50/50 rounded-lg border border-indigo-100">
-                                    <div className="flex flex-col gap-1">
-                                        <div className="flex justify-between items-center">
-                                            <label className="text-[11px] font-bold text-indigo-900">Select Epic ( Game Id - TESTING )</label>
-                                            {isLoadingEpics && <span className="text-[10px] text-indigo-600 animate-pulse font-semibold">Syncing...</span>}
-                                        </div>
-                                        <SearchableDropdown
-                                            isMulti={true}
-                                            options={epicOptions}
-                                            value={selectedEpicKey}
-                                            onChange={handleEpicSelect}
-                                            placeholder={isLoadingEpics ? "Syncing Epics..." : "Select Epic..."}
-                                        />
-                                    </div>
-
-                                    <div className="flex flex-col gap-1">
-                                        <div className="flex justify-between items-center">
-                                            <label className="text-[11px] font-bold text-indigo-900">Select Task - ( [QC] Bug List )<span className="text-rose-500">*</span></label>
-                                            {isLoadingTasks && <span className="text-[10px] text-indigo-600 animate-pulse font-semibold">Loading...</span>}
-                                        </div>
-                                        <SearchableDropdown
-                                            isMulti={true}
-                                            options={epicTasksList}
-                                            value={selectedTaskKey}
-                                            onChange={val => {
-                                                setSelectedTaskKey(val);
-                                                syncSubTaskMetadata(val);
-                                            }}
-                                            placeholder={isLoadingTasks ? "Loading tasks..." : "Select Task (Default [QC] Bug List)..."}
-                                            isError={formErrors.includes("Target Task / [QC] Bugs List")}
-                                        />
-                                    </div>
-                                </div>
-                            ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div className="flex flex-col gap-1">
-                                    <label className="text-[11px] font-semibold text-slate-700">Epic Filter</label>
-                                    <select value={selectedParent} onChange={e => setSelectedParent(e.target.value)} className="h-8 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600">
-                                        <option value="All">All Epics (Default)</option>
-                                        {jiraParents.map(p => <option key={p.key} value={p.key}>{p.name} ({p.key})</option>)}
-                                    </select>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2.5">
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-semibold text-slate-700">Google Sheet Tab <span className="text-rose-500">*</span></label>
-                                <div className="flex gap-1.5">
-                                    <div className="flex-1 min-w-0">
-                                        <SearchableDropdown
-                                            isMulti={true}
-                                            ref={sheetTabNameRef}
-                                            options={availableSheetTabs.map(t => ({ value: t, label: t }))}
-                                            value={sheetTabName}
-                                            onChange={val => {
-                                                setSheetTabName(val);
-                                                setFormErrors(prev => prev.filter(err => err !== "Sheet Tab Name"));
-                                            }}
-                                            placeholder="Select Sheet Tab..."
-                                            isError={formErrors.includes("Sheet Tab Name")}
-                                        />
+                                    <label className="text-[11px] font-semibold text-slate-700">Studio <span className="text-rose-500">*</span></label>
+                                    <div className="flex gap-1.5">
+                                        <div className="flex-1 min-w-0">
+                                            <SearchableDropdown
+                                                ref={projectKeyRef}
+                                                options={availableProjects}
+                                                value={sheetName}
+                                                onChange={val => {
+                                                    if (val !== sheetName) {
+                                                        setSelectedEpicKey([]);
+                                                        setEpicOptions([]);
+                                                        setSelectedTaskKey([]);
+                                                        setEpicTasksList([]);
+                                                        setAvailableBoards([]);
+                                                        setSelectedBoardId('');
+                                                    }
+                                                    setSheetName(val);
+                                                    setFormErrors(prev => prev.filter(err => err !== "Project Key"));
+                                                }}
+                                                placeholder="Select Project Key (e.g. STR)..."
+                                                isError={formErrors.includes("Project Key")}
+                                            />
+                                        </div>
+                                        <button type="button" onClick={handleLoadStatuses} className="px-2.5 h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-all flex items-center gap-1 shrink-0">
+                                            <span>↻ Sync</span>
+                                        </button>
                                     </div>
-                                    <button type="button" onClick={handleLoadTabs} className="px-2.5 h-8 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg transition-all flex items-center justify-center shrink-0">
-                                        <span>↻ Load</span>
-                                    </button>
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                    <label className="text-[11px] font-semibold text-slate-700">Board ID <span className="text-rose-500">*</span></label>
+                                    <div className="flex gap-1.5 items-center">
+                                        <input
+                                            ref={boardIdRef}
+                                            type="text"
+                                            value={selectedBoardId}
+                                            onChange={e => {
+                                                const val = e.target.value;
+                                                setSelectedBoardId(val);
+                                                const matchedBoard = availableBoards.find(b => String(b.id) === val.trim());
+                                                if (matchedBoard?.name) {
+                                                    setCustomReportName(matchedBoard.name);
+                                                    setFormErrors(prev => prev.filter(err => err !== "Board ID" && err !== "Report Name"));
+                                                } else {
+                                                    setFormErrors(prev => prev.filter(err => err !== "Board ID"));
+                                                }
+                                            }}
+                                            placeholder="ID..."
+                                            className={`w-20 shrink-0 h-8 px-2 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Board ID") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
+                                        />
+                                        <div className="flex-1 min-w-0">
+                                            <SearchableDropdown
+                                                options={boardOptions}
+                                                value={boardOptions.some(b => b.value === String(selectedBoardId)) ? String(selectedBoardId) : ''}
+                                                onChange={val => {
+                                                    if (val) {
+                                                        setSelectedBoardId(val);
+                                                        const matchedBoard = availableBoards.find(b => String(b.id) === String(val));
+                                                        if (matchedBoard?.name) {
+                                                            setCustomReportName(matchedBoard.name);
+                                                        }
+                                                        setFormErrors(prev => prev.filter(err => err !== "Board ID" && err !== "Report Name"));
+                                                    }
+                                                }}
+                                                placeholder={boardOptions.length > 0 ? "Select Board..." : "Select Board..."}
+                                                isError={formErrors.includes("Board ID")}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                    <div className="flex justify-between items-center">
+                                        <label className="text-[11px] font-semibold text-slate-700">Select Epic (Game ID - TESTING)</label>
+                                        {isLoadingEpics && <span className="text-[10px] text-blue-600 animate-pulse font-semibold">Syncing...</span>}
+                                    </div>
+                                    <SearchableDropdown
+                                        isMulti={true}
+                                        options={epicOptions}
+                                        value={selectedEpicKey}
+                                        onChange={handleEpicSelect}
+                                        placeholder={isLoadingEpics ? "Syncing Epics..." : "Select Epic..."}
+                                    />
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                    <div className="flex justify-between items-center">
+                                        <label className="text-[11px] font-semibold text-slate-700">Select Task ([QC] Bug List) <span className="text-rose-500">*</span></label>
+                                        {isLoadingTasks && <span className="text-[10px] text-blue-600 animate-pulse font-semibold">Loading...</span>}
+                                    </div>
+                                    <SearchableDropdown
+                                        isMulti={true}
+                                        options={epicTasksList}
+                                        value={selectedTaskKey}
+                                        onChange={val => {
+                                            setSelectedTaskKey(val);
+                                            syncSubTaskMetadata(val);
+                                        }}
+                                        placeholder={isLoadingTasks ? "Loading tasks..." : "Select Task (Default [QC] Bug List)..."}
+                                        isError={formErrors.includes("Target Task / [QC] Bugs List")}
+                                    />
                                 </div>
                             </div>
 
-                            <div className="bg-slate-50 border border-slate-200 rounded-lg">
-                                <div className="px-3 py-2 flex items-center justify-between gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsTcMappingAccordionOpen(!isTcMappingAccordionOpen)}
-                                        className="flex items-center gap-2 text-xs font-bold text-slate-700 hover:text-indigo-700 transition-colors min-w-0"
-                                    >
-                                        <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
-                                        <span className="truncate">In Progress / Failed TCs</span>
-                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
-                                            {inProgressTcs.length}
-                                        </span>
-                                        <span className="text-slate-400 text-[10px]">{isTcMappingAccordionOpen ? '▲' : '▼'}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleLoadInProgressTcs}
-                                        disabled={isLoadingTcsMapping}
-                                        className="px-2 h-6 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-md transition-all disabled:opacity-50 shrink-0"
-                                    >
-                                        {isLoadingTcsMapping ? "Loading..." : "↻ Load"}
-                                    </button>
+                            <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2.5">
+                                <div className="flex flex-col gap-1">
+                                    <label className="text-[11px] font-semibold text-slate-700">Google Sheet Tab <span className="text-rose-500">*</span></label>
+                                    <div className="flex gap-1.5">
+                                        <div className="flex-1 min-w-0">
+                                            <SearchableDropdown
+                                                isMulti={true}
+                                                ref={sheetTabNameRef}
+                                                options={availableSheetTabs.map(t => ({ value: t, label: t }))}
+                                                value={sheetTabName}
+                                                onChange={val => {
+                                                    setSheetTabName(val);
+                                                    setFormErrors(prev => prev.filter(err => err !== "Sheet Tab Name"));
+                                                }}
+                                                placeholder="Select Sheet Tab..."
+                                                isError={formErrors.includes("Sheet Tab Name")}
+                                            />
+                                        </div>
+                                        <button type="button" onClick={handleLoadTabs} className="px-2.5 h-8 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 text-xs font-semibold rounded-lg transition-all flex items-center justify-center shrink-0">
+                                            <span>↻ Load Tabs</span>
+                                        </button>
+                                    </div>
                                 </div>
 
-                                {isTcMappingAccordionOpen && (
-                                    <div className="p-2.5 border-t border-slate-200 flex flex-col gap-2">
-                                        {inProgressTcs.length === 0 ? (
-                                            <div className="p-2.5 text-center text-[11px] text-slate-400 italic bg-white rounded-lg border border-dashed border-slate-200">
-                                                Auto-runs on <strong>Generate</strong>, or click <strong>↻ Load</strong> to adjust manually.
-                                            </div>
-                                        ) : (
-                                            inProgressTcs.map((tc, idx) => {
-                                                const isFailed = tc.status.toLowerCase().includes('fail');
-                                                const fileOptions = driveFolderFiles.map(f => ({ value: f.id, label: f.name }));
-                                                const tabOptions = (driveFileTabsMap[tc.selectedFileId] || []).map(t => ({ value: t, label: t }));
-                                                return (
-                                                    <div key={tc.id} className="p-2 bg-white border border-slate-200 rounded-lg flex flex-col gap-1.5">
-                                                        <div className="flex items-center justify-between gap-2">
-                                                            <span className="text-xs font-bold text-slate-800 break-words leading-snug" title={tc.name}>{tc.name}</span>
-                                                            <div className="flex items-center gap-1.5 shrink-0">
-                                                                <span className="text-[10px] font-bold text-slate-500">{tc.remaining}</span>
-                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isFailed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>
-                                                                    {tc.status}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                        <div className="grid grid-cols-3 gap-1.5 items-start">
-                                                            <div className="col-span-2 flex flex-col gap-0.5 min-w-0">
-                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">TC File</span>
-                                                                <SearchableDropdown
-                                                                    options={fileOptions}
-                                                                    value={tc.selectedFileId}
-                                                                    onChange={(val) => handleTcFileChange(idx, val)}
-                                                                    placeholder="Select File..."
-                                                                    wrapText={true}
-                                                                />
-                                                            </div>
-                                                            <div className="col-span-1 flex flex-col gap-0.5 min-w-0">
-                                                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Sheet Tab</span>
-                                                                <SearchableDropdown
-                                                                    options={tabOptions}
-                                                                    value={tc.selectedTab}
-                                                                    onChange={(val) => handleTcTabChange(idx, val)}
-                                                                    placeholder={tc.selectedFileId ? "Tab..." : "File first..."}
-                                                                    wrapText={true}
-                                                                />
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })
+                                <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <span className={`w-2 h-2 rounded-full shrink-0 ${unmatchedTcsCount > 0 ? 'bg-rose-500' : (inProgressTcs.length > 0 ? 'bg-emerald-500' : 'bg-slate-300')}`}></span>
+                                        <span className="text-xs font-bold text-slate-700 truncate">In Progress / Failed TCs: {inProgressTcs.length}</span>
+                                        {inProgressTcs.length > 0 && (
+                                            unmatchedTcsCount > 0 ? (
+                                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                                                    {unmatchedTcsCount} unmatched
+                                                </span>
+                                            ) : (
+                                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                                    All matched
+                                                </span>
+                                            )
                                         )}
                                     </div>
-                                )}
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={handleLoadInProgressTcs}
+                                            disabled={isLoadingTcsMapping}
+                                            className="px-2.5 h-7 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 text-[11px] font-semibold rounded-md transition-all disabled:opacity-50"
+                                        >
+                                            {isLoadingTcsMapping ? "Loading..." : "↻ Load"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setTcMappingFilter('all');
+                                                setIsTcMappingModalOpen(true);
+                                            }}
+                                            className="px-2.5 h-7 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold rounded-md transition-all"
+                                        >
+                                            Edit ({inProgressTcs.length})
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
-                    </section>
+                        </section>
 
-                    <section className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm flex flex-col gap-3">
-                        <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-                            <span className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-600 text-[11px] font-extrabold flex items-center justify-center border border-indigo-100">2</span>
-                            <h2 className="text-xs font-bold text-slate-900">Report & Environments</h2>
-                        </div>
+                        <section className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col gap-3">
+                            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                                <span className="w-5 h-5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold flex items-center justify-center border border-slate-200/80">2</span>
+                                <h2 className="text-xs font-bold text-slate-900">Report & Environments</h2>
+                            </div>
 
-                        <div className="flex flex-col gap-2.5">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                 <div className="flex flex-col gap-1">
                                     <label className="text-[11px] font-semibold text-slate-700">Game ID - Game Name <span className="text-rose-500">*</span></label>
                                     <input
@@ -3129,39 +3300,43 @@ export default function App() {
                                             setFormErrors(prev => prev.filter(err => err !== "Report Name"));
                                         }}
                                         placeholder="Id - Game Name"
-                                        className={`w-full h-8 px-2.5 bg-slate-50 border rounded-lg text-xs font-medium text-slate-900 focus:bg-white focus:outline-none transition-colors ${formErrors.includes("Report Name") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 focus:border-indigo-600'}`}
+                                        className={`w-full h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 focus:outline-none transition-all ${formErrors.includes("Report Name") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
                                     />
                                 </div>
+
                                 <div className="flex flex-col gap-1">
                                     <label className="text-[11px] font-semibold text-slate-700">Report Date</label>
-                                    <input type="date" value={dateReport} onChange={e => setDateReport(e.target.value)} className="w-full h-8 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600" />
+                                    <div className="relative flex items-center">
+                                        <input
+                                            type="date"
+                                            value={dateReport}
+                                            onChange={e => setDateReport(e.target.value)}
+                                            className={`w-full h-8 pl-2.5 ${dateReport ? 'pr-7' : 'pr-2.5'} bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all`}
+                                        />
+                                        {dateReport && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setDateReport('')}
+                                                title="Clear date"
+                                                className="absolute right-2 text-slate-400 hover:text-rose-500 text-[11px] font-bold transition-colors"
+                                            >
+                                                ✕
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                            </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div className="flex flex-col gap-1">
-                                    <label className="text-[11px] font-semibold text-slate-700">QC Team <span className="text-rose-500">*</span></label>
-                                    <input
-                                        ref={qcTeamRef}
-                                        type="text"
-                                        value={qcNames}
-                                        onChange={e => {
-                                            setQcNames(e.target.value);
-                                            setFormErrors(prev => prev.filter(err => err !== "QC Team"));
-                                        }}
-                                        placeholder="Victor, Anna..."
-                                        className={`w-full h-8 px-2.5 bg-slate-50 border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none transition-colors ${formErrors.includes("QC Team") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 focus:border-indigo-600'}`}
-                                    />
-                                </div>
                                 <div className="flex flex-col gap-1">
                                     <label className="text-[11px] font-semibold text-slate-700">Testing Status</label>
-                                    <input type="text" value={testingStatus} onChange={e => setTestingStatus(e.target.value)} placeholder="In-testing..." className="w-full h-8 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600" />
+                                    <input
+                                        type="text"
+                                        value={testingStatus}
+                                        onChange={e => setTestingStatus(e.target.value)}
+                                        placeholder="In-testing..."
+                                        className="w-full h-8 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all"
+                                    />
                                 </div>
-                            </div>
-                        </div>
 
-                        <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2.5">
-                            <div className="grid grid-cols-2 gap-2">
                                 <div className="flex flex-col gap-1">
                                     <label className="text-[11px] font-semibold text-slate-700">Game Version <span className="text-rose-500">*</span></label>
                                     <input
@@ -3173,121 +3348,213 @@ export default function App() {
                                             setFormErrors(prev => prev.filter(err => err !== "Game Version"));
                                         }}
                                         placeholder="1.0.0"
-                                        className={`h-8 px-2.5 bg-slate-50 border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none transition-colors ${formErrors.includes("Game Version") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 focus:border-indigo-600'}`}
+                                        className={`w-full h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Game Version") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
                                     />
                                 </div>
 
                                 <div className="flex flex-col gap-1">
                                     <label className="text-[11px] font-semibold text-slate-700">Version Date</label>
-                                    <input type="date" value={dateGame} onChange={e => setDateGame(e.target.value)} className="h-8 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-600" />
-                                </div>
-                            </div>
-
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-semibold text-slate-700">Platforms & Links</label>
-                                <div className="flex flex-wrap gap-1.5">
-                                    <button type="button" onClick={() => setChkWebapp(!chkWebapp)} className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${chkWebapp ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm' : 'bg-slate-50 border-slate-300 text-slate-600 hover:border-slate-400'}`}>Webapp</button>
-                                    <button type="button" onClick={() => setChkApptek(!chkApptek)} className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${chkApptek ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm' : 'bg-slate-50 border-slate-300 text-slate-600 hover:border-slate-400'}`}>App</button>
-                                    <button type="button" onClick={() => setChkPreprod(!chkPreprod)} className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${chkPreprod ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm' : 'bg-slate-50 border-slate-300 text-slate-600 hover:border-slate-400'}`}>Preprod</button>
-                                    <button type="button" onClick={() => setChkCustomIframe(!chkCustomIframe)} className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${chkCustomIframe ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm' : 'bg-slate-50 border-slate-300 text-slate-600 hover:border-slate-400'}`}>Custom Iframe</button>
-                                </div>
-                            </div>
-
-                            {(chkWebapp || chkApptek) && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded-lg border border-slate-200">
-                                    <div className="flex flex-col gap-1">
-                                        <label className="text-[11px] font-semibold text-slate-700">App Version <span className="text-rose-500">*</span></label>
+                                    <div className="relative flex items-center">
                                         <input
-                                            ref={appVersionRef}
-                                            type="text"
-                                            value={versionApp}
-                                            onChange={e => {
-                                                setVersionApp(e.target.value);
-                                                setFormErrors(prev => prev.filter(err => err !== "App Version"));
-                                            }}
-                                            placeholder="3.41.790"
-                                            className={`h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-colors ${formErrors.includes("App Version") ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300 focus:border-indigo-600'}`}
+                                            type="date"
+                                            value={dateGame}
+                                            onChange={e => setDateGame(e.target.value)}
+                                            className={`w-full h-8 pl-2.5 ${dateGame ? 'pr-7' : 'pr-2.5'} bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all`}
                                         />
-                                    </div>
-                                    <div className="flex flex-col gap-1">
-                                        <label className="text-[11px] font-semibold text-slate-700">Webapp / App Link or ID</label>
-                                        <input type="text" value={linkShared} onChange={e => setLinkShared(e.target.value)} placeholder="Server number (e.g. 8) or URL..." className="w-full h-8 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-600" />
+                                        {dateGame && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setDateGame('')}
+                                                title="Clear date"
+                                                className="absolute right-2 text-slate-400 hover:text-rose-500 text-[11px] font-bold transition-colors"
+                                            >
+                                                ✕
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
-                            )}
 
-                            {chkPreprod && (
                                 <div className="flex flex-col gap-1">
-                                    <label className="text-[11px] font-semibold text-slate-700">Preprod Link</label>
-                                    <textarea
-                                        value={linkPreprod}
-                                        onChange={e => setLinkPreprod(e.target.value)}
-                                        ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
-                                        placeholder="Preprod - Custom:&#10;KM: https://...&#10;EN: https://..."
-                                        rows="2"
-                                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600 overflow-hidden resize-none"
+                                    <label className="text-[11px] font-semibold text-slate-700">Game Engine (Cocos) <span className="text-rose-500">*</span></label>
+                                    <input
+                                        ref={cocosVersionRef}
+                                        type="text"
+                                        value={cocosVersion}
+                                        onChange={e => {
+                                            setCocosVersion(e.target.value);
+                                            setFormErrors(prev => prev.filter(err => err !== "Game Engine (Cocos)"));
+                                        }}
+                                        placeholder="3.8.2"
+                                        className={`w-full h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("Game Engine (Cocos)") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
                                     />
                                 </div>
-                            )}
 
-                            {chkCustomIframe && (
-                                <div className="flex flex-col gap-1">
-                                    <label className="text-[11px] font-semibold text-slate-700">Custom Iframes</label>
-                                    <textarea
-                                        value={customIframesData}
-                                        onChange={e => setCustomIframesData(e.target.value)}
-                                        ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
-                                        placeholder="Iframe - Custom Staging:&#10;KM: https://...&#10;EN: https://..."
-                                        rows="2"
-                                        className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600 overflow-hidden resize-none"
+                                <div className="flex flex-col gap-1 sm:col-span-3">
+                                    <label className="text-[11px] font-semibold text-slate-700">QC Team <span className="text-rose-500">*</span></label>
+                                    <input
+                                        ref={qcTeamRef}
+                                        type="text"
+                                        value={qcNames}
+                                        onChange={e => {
+                                            setQcNames(e.target.value);
+                                            setFormErrors(prev => prev.filter(err => err !== "QC Team"));
+                                        }}
+                                        placeholder="Victor, Anna..."
+                                        className={`w-full h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("QC Team") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
                                     />
                                 </div>
-                            )}
-                        </div>
-
-                        <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-1.5">
-                            <div className="flex justify-between items-center">
-                                <label className="text-[11px] font-semibold text-slate-700">Custom Notes</label>
-                                <button type="button" onClick={handleAddNote} className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700 flex items-center gap-1">+ Add Note</button>
                             </div>
-                            {customNotesData.length === 0 ? (
-                                <p className="text-[11px] text-slate-400 italic">No custom notes added.</p>
-                            ) : (
-                                customNotesData.map((noteText, idx) => (
-                                    <div key={idx} className="flex gap-1.5 items-start">
-                                        <textarea
-                                            value={noteText}
-                                            onChange={e => handleNoteChange(idx, e.target.value)}
-                                            ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
-                                            placeholder="Custom notes..."
-                                            rows="2"
-                                            className="flex-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600 overflow-hidden resize-none"
-                                        />
-                                        <button type="button" onClick={() => handleNoteDelete(idx)} className="p-1.5 text-rose-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all mt-0.5">
-                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+
+                            <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+                                <label className="text-[11px] font-semibold text-slate-700">Platforms & Links <span className="text-rose-500">*</span></label>
+                                <div className="flex flex-wrap gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const next = !chkIframe;
+                                            setChkIframe(next);
+                                            if (!next) setChkCustomIframe(false);
+                                            if (next) setFormErrors(prev => prev.filter(err => err !== "Platforms & Links (at least 1)"));
+                                        }}
+                                        className={`px-3 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 ${chkIframe ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}
+                                    >
+                                        {chkIframe && <span className="text-[10px] font-extrabold">✓</span>}
+                                        <span>Iframe</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const next = !chkWebapp;
+                                            setChkWebapp(next);
+                                            if (next) setFormErrors(prev => prev.filter(err => err !== "Platforms & Links (at least 1)"));
+                                        }}
+                                        className={`px-3 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 ${chkWebapp ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}
+                                    >
+                                        {chkWebapp && <span className="text-[10px] font-extrabold">✓</span>}
+                                        <span>Webapp</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const next = !chkApptek;
+                                            setChkApptek(next);
+                                            if (next) setFormErrors(prev => prev.filter(err => err !== "Platforms & Links (at least 1)"));
+                                        }}
+                                        className={`px-3 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 ${chkApptek ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}
+                                    >
+                                        {chkApptek && <span className="text-[10px] font-extrabold">✓</span>}
+                                        <span>App</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const next = !chkPreprod;
+                                            setChkPreprod(next);
+                                            if (next) setFormErrors(prev => prev.filter(err => err !== "Platforms & Links (at least 1)"));
+                                        }}
+                                        className={`px-3 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 ${chkPreprod ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}
+                                    >
+                                        {chkPreprod && <span className="text-[10px] font-extrabold">✓</span>}
+                                        <span>Preprod</span>
+                                    </button>
+                                    {chkIframe && (
+                                        <button type="button" onClick={() => setChkCustomIframe(!chkCustomIframe)} className={`px-3 py-1 rounded-lg text-xs transition-all flex items-center gap-1.5 ${chkCustomIframe ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                            {chkCustomIframe && <span className="text-[10px] font-extrabold">✓</span>}
+                                            <span>Custom Iframe</span>
                                         </button>
+                                    )}
+                                </div>
+
+                                {(chkWebapp || chkApptek) && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+                                        <div className="flex flex-col gap-1">
+                                            <label className="text-[11px] font-semibold text-slate-700">App Version <span className="text-rose-500">*</span></label>
+                                            <input
+                                                ref={appVersionRef}
+                                                type="text"
+                                                value={versionApp}
+                                                onChange={e => {
+                                                    setVersionApp(e.target.value);
+                                                    setFormErrors(prev => prev.filter(err => err !== "App Version"));
+                                                }}
+                                                placeholder="3.41.790"
+                                                className={`h-8 px-2.5 bg-white border rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all ${formErrors.includes("App Version") ? 'border-rose-400 ring-2 ring-rose-500/15' : 'border-slate-200 hover:border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'}`}
+                                            />
+                                        </div>
+                                        <div className="flex flex-col gap-1">
+                                            <label className="text-[11px] font-semibold text-slate-700">Webapp / App Link or ID</label>
+                                            <input type="text" value={linkShared} onChange={e => setLinkShared(e.target.value)} placeholder="Server number (e.g. 8) or URL..." className="w-full h-8 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all" />
+                                        </div>
                                     </div>
-                                ))
-                            )}
-                        </div>
-                    </section>
+                                )}
 
-                    <section className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm flex flex-col gap-3">
-                        <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                            <div className="flex items-center gap-2">
-                                <span className="w-5 h-5 rounded-md bg-indigo-50 text-indigo-600 text-[11px] font-extrabold flex items-center justify-center border border-indigo-100">3</span>
-                                <h2 className="text-xs font-bold text-slate-900">Scope & Jira Filters</h2>
+                                {chkPreprod && (
+                                    <div className="flex flex-col gap-1">
+                                        <label className="text-[11px] font-semibold text-slate-700">Preprod Link</label>
+                                        <textarea
+                                            value={linkPreprod}
+                                            onChange={e => setLinkPreprod(e.target.value)}
+                                            ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
+                                            placeholder="Preprod - Custom:&#10;KM: https://...&#10;EN: https://..."
+                                            rows="2"
+                                            className="w-full p-2 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 overflow-hidden resize-none transition-all"
+                                        />
+                                    </div>
+                                )}
+
+                                {chkIframe && chkCustomIframe && (
+                                    <div className="flex flex-col gap-1">
+                                        <label className="text-[11px] font-semibold text-slate-700">Custom Iframes</label>
+                                        <textarea
+                                            value={customIframesData}
+                                            onChange={e => setCustomIframesData(e.target.value)}
+                                            ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
+                                            placeholder="Iframe - Custom Staging:&#10;KM: https://...&#10;EN: https://..."
+                                            rows="2"
+                                            className="w-full p-2 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 overflow-hidden resize-none transition-all"
+                                        />
+                                    </div>
+                                )}
                             </div>
-                            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${selectedScopesCount > 0 ? 'bg-indigo-50 text-indigo-700' : 'bg-rose-50 text-rose-600'}`}>
-                                {selectedScopesCount} scopes
-                            </span>
-                        </div>
 
-                        <div className="flex flex-col gap-2">
-                            <div className="flex justify-between items-center">
-                                <label className="text-[11px] font-semibold text-slate-700">Scope of Testing <span className="text-rose-500">*</span></label>
+                            <div className="pt-2 border-t border-slate-100 flex flex-col gap-1.5">
+                                <div className="flex justify-between items-center">
+                                    <label className="text-[11px] font-semibold text-slate-700">Custom Notes</label>
+                                    <button type="button" onClick={handleAddNote} className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1">+ Add Note</button>
+                                </div>
+                                {customNotesData.length === 0 ? (
+                                    <p className="text-[11px] text-slate-400 italic">No custom notes added.</p>
+                                ) : (
+                                    customNotesData.map((noteText, idx) => (
+                                        <div key={idx} className="flex gap-1.5 items-start">
+                                            <textarea
+                                                value={noteText}
+                                                onChange={e => handleNoteChange(idx, e.target.value)}
+                                                ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; } }}
+                                                placeholder="Custom notes..."
+                                                rows="2"
+                                                className="flex-1 p-2 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 overflow-hidden resize-none transition-all"
+                                            />
+                                            <button type="button" onClick={() => handleNoteDelete(idx)} className="p-1.5 text-rose-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-all mt-0.5">
+                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                                            </button>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </section>
+
+                        <section className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col gap-2.5">
+                            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                                <div className="flex items-center gap-2">
+                                    <span className="w-5 h-5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold flex items-center justify-center border border-slate-200/80">3</span>
+                                    <h2 className="text-xs font-bold text-slate-900">Scope of Testing <span className="text-rose-500">*</span></h2>
+                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getFilterBadgeClass(selectedScopesCount, scopesList.length)}`}>
+                                        {selectedScopesCount}/{scopesList.length}
+                                    </span>
+                                </div>
                                 <div className="flex gap-2 text-[11px]">
-                                    <button type="button" onClick={() => toggleAllScopes(true)} className="text-indigo-600 hover:underline font-bold">All</button>
+                                    <button type="button" onClick={() => toggleAllScopes(true)} className="text-blue-600 hover:text-blue-700 hover:underline font-semibold">All</button>
                                     <span className="text-slate-300">|</span>
                                     <button type="button" onClick={() => toggleAllScopes(false)} className="text-slate-500 hover:underline">None</button>
                                 </div>
@@ -3301,7 +3568,7 @@ export default function App() {
                                         onChange={e => setNewScopeInput(e.target.value)}
                                         onKeyDown={e => e.key === 'Enter' && canAddScope && handleAddScope()}
                                         placeholder="Search or add custom scope..."
-                                        className="w-full h-8 pl-2.5 pr-7 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-indigo-600"
+                                        className="w-full h-8 pl-2.5 pr-7 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all"
                                     />
                                     {newScopeInput && (
                                         <button
@@ -3317,13 +3584,13 @@ export default function App() {
                                     type="button"
                                     onClick={handleAddScope}
                                     disabled={!canAddScope}
-                                    className={`px-2.5 h-8 text-xs font-bold rounded-lg border transition-all shrink-0 ${canAddScope ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-sm' : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'}`}
+                                    className={`px-2.5 h-8 text-xs font-bold rounded-lg border transition-all shrink-0 ${canAddScope ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600' : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'}`}
                                 >
                                     + Add
                                 </button>
                             </div>
 
-                            <div className="grid grid-cols-2 xl:grid-cols-3 gap-1.5">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-1.5">
                                 {filteredScopesList.length > 0 ? filteredScopesList.map(scope => {
                                     const isChecked = !!checkedScopesMap[scope];
                                     return (
@@ -3331,10 +3598,10 @@ export default function App() {
                                             key={scope}
                                             title={scope}
                                             onClick={() => setCheckedScopesMap(p => ({ ...p, [scope]: !isChecked }))}
-                                            className={`group flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-all min-w-0 ${isChecked ? 'bg-indigo-50 border-indigo-400 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'}`}
+                                            className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-[11px] cursor-pointer transition-all min-w-0 ${isChecked ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}
                                         >
                                             <span className="flex items-center gap-1.5 min-w-0">
-                                                <span className={`w-3 h-3 rounded-full border flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-blue-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
                                                 <span className="truncate">{scope}</span>
                                             </span>
                                             {!DEFAULT_SCOPES.includes(scope) && (
@@ -3343,282 +3610,494 @@ export default function App() {
                                         </div>
                                     );
                                 }) : (
-                                    <div className="col-span-2 xl:col-span-3 py-2.5 text-center text-[11px] text-slate-400 italic bg-slate-50 rounded-lg border border-dashed border-slate-200">
+                                    <div className="col-span-full py-2.5 text-center text-[11px] text-slate-400 italic bg-slate-50 rounded-lg border border-dashed border-slate-200">
                                         No matching scope found. Click <strong>+ Add</strong> to create &quot;{trimmedScopeInput}&quot;.
                                     </div>
                                 )}
                             </div>
-                        </div>
+                        </section>
 
-                        <div className="pt-2.5 border-t border-slate-100 flex flex-col gap-2">
-                            <div className="bg-slate-50 border border-slate-200 rounded-lg overflow-hidden">
-                                <button type="button" onClick={() => setIsAccordionOpen(!isAccordionOpen)} className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all">
-                                    <span className="flex items-center gap-2">
-                                        <span>Jira Statuses</span>
+                        <section className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col gap-3.5">
+                            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+                                <span className="w-5 h-5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold flex items-center justify-center border border-slate-200/80">4</span>
+                                <h2 className="text-xs font-bold text-slate-900">Jira Filters</h2>
+                            </div>
+
+                            <div className="flex flex-col gap-2.5">
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-bold text-slate-800">Jira Statuses</span>
                                         {statusPillList.length > 0 && (
-                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
+                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getFilterBadgeClass(activeStatusCount, statusPillList.length)}`}>
                                                 {activeStatusCount}/{statusPillList.length}
                                             </span>
                                         )}
-                                    </span>
-                                    <span className="text-slate-400 text-[10px]">{isAccordionOpen ? '▲' : '▼'}</span>
-                                </button>
+                                    </div>
+                                </div>
 
-                                {isAccordionOpen && (
-                                    <div className="p-2.5 border-t border-slate-200 bg-slate-50">
-                                        {statusPillList.length === 0 ? (
-                                            <div className="p-2.5 text-center text-xs text-slate-400 italic">
-                                                Select a Studio and click <strong>↻ Sync</strong>.
-                                            </div>
-                                        ) : (
-                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                                <div className="flex flex-col gap-1">
-                                                    <div className="flex justify-between items-center">
-                                                        <span className="text-[10px] font-bold text-slate-500 uppercase">Count</span>
-                                                        <div className="flex gap-1 text-[9px]">
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('B', true)} className="text-indigo-600 hover:underline font-bold">All</button>
-                                                            <span className="text-slate-300">|</span>
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('B', false)} className="text-slate-500 hover:underline">None</button>
-                                                        </div>
-                                                    </div>
-                                                    {statusPillList.map(s => {
-                                                        const isChecked = !!checkedJiraB[s];
-                                                        return (
-                                                            <div key={s} onClick={() => setCheckedJiraB(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                                <span className="text-[10px] font-semibold truncate">{s}</span>
-                                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-
-                                                <div className="flex flex-col gap-1">
-                                                    <div className="flex justify-between items-center">
-                                                        <span className="text-[10px] font-bold text-slate-500 uppercase">Unverified</span>
-                                                        <div className="flex gap-1 text-[9px]">
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('Unverified', true)} className="text-amber-600 hover:underline font-bold">All</button>
-                                                            <span className="text-slate-300">|</span>
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('Unverified', false)} className="text-slate-500 hover:underline">None</button>
-                                                        </div>
-                                                    </div>
-                                                    {statusPillList.map(s => {
-                                                        const isChecked = !!checkedJiraUnverified[s];
-                                                        return (
-                                                            <div key={s} onClick={() => setCheckedJiraUnverified(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                                <span className="text-[10px] font-semibold truncate">{s}</span>
-                                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-amber-500 text-white border-amber-500' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-
-                                                <div className="flex flex-col gap-1">
-                                                    <div className="flex justify-between items-center">
-                                                        <span className="text-[10px] font-bold text-slate-500 uppercase">Pending</span>
-                                                        <div className="flex gap-1 text-[9px]">
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('Pending', true)} className="text-indigo-600 hover:underline font-bold">All</button>
-                                                            <span className="text-slate-300">|</span>
-                                                            <button type="button" onClick={() => toggleAllJiraCategory('Pending', false)} className="text-slate-500 hover:underline">None</button>
-                                                        </div>
-                                                    </div>
-                                                    {statusPillList.map(s => {
-                                                        const isChecked = !!checkedJiraPending[s];
-                                                        return (
-                                                            <div key={s} onClick={() => setCheckedJiraPending(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                                <span className="text-[10px] font-semibold truncate">{s}</span>
-                                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                            </div>
-                                                        );
-                                                    })}
+                                {statusPillList.length === 0 ? (
+                                    <div className="py-3 text-center text-xs text-slate-400 italic">
+                                        Select a Studio and click <strong>↻ Sync</strong>.
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <div className="flex flex-col gap-1">
+                                            <div className="flex justify-between items-center mb-0.5">
+                                                <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wide">Count</span>
+                                                <div className="flex gap-1 text-[9px]">
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('B', true)} className="text-blue-600 hover:text-blue-700 hover:underline font-semibold">All</button>
+                                                    <span className="text-slate-300">|</span>
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('B', false)} className="text-slate-500 hover:underline">None</button>
                                                 </div>
                                             </div>
-                                        )}
+                                            {statusPillList.map(s => {
+                                                const isChecked = !!checkedJiraB[s];
+                                                return (
+                                                    <div key={s} onClick={() => setCheckedJiraB(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-lg flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                        <span className="text-[10px] truncate">{s}</span>
+                                                        <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-blue-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+
+                                        <div className="flex flex-col gap-1">
+                                            <div className="flex justify-between items-center mb-0.5">
+                                                <span className="text-[10px] font-bold text-amber-700 uppercase tracking-wide">Unverified</span>
+                                                <div className="flex gap-1 text-[9px]">
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('Unverified', true)} className="text-amber-600 hover:text-amber-700 hover:underline font-semibold">All</button>
+                                                    <span className="text-slate-300">|</span>
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('Unverified', false)} className="text-slate-500 hover:underline">None</button>
+                                                </div>
+                                            </div>
+                                            {statusPillList.map(s => {
+                                                const isChecked = !!checkedJiraUnverified[s];
+                                                return (
+                                                    <div key={s} onClick={() => setCheckedJiraUnverified(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-lg flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-amber-50 border border-amber-200 text-amber-800 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                        <span className="text-[10px] truncate">{s}</span>
+                                                        <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-amber-500 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+
+                                        <div className="flex flex-col gap-1">
+                                            <div className="flex justify-between items-center mb-0.5">
+                                                <span className="text-[10px] font-bold text-violet-700 uppercase tracking-wide">Pending</span>
+                                                <div className="flex gap-1 text-[9px]">
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('Pending', true)} className="text-violet-600 hover:text-violet-700 hover:underline font-semibold">All</button>
+                                                    <span className="text-slate-300">|</span>
+                                                    <button type="button" onClick={() => toggleAllJiraCategory('Pending', false)} className="text-slate-500 hover:underline">None</button>
+                                                </div>
+                                            </div>
+                                            {statusPillList.map(s => {
+                                                const isChecked = !!checkedJiraPending[s];
+                                                return (
+                                                    <div key={s} onClick={() => setCheckedJiraPending(p => ({ ...p, [s]: !isChecked }))} className={`px-2 py-1 rounded-lg flex items-center justify-between cursor-pointer transition-all ${isChecked ? 'bg-violet-50 border border-violet-200 text-violet-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                        <span className="text-[10px] truncate">{s}</span>
+                                                        <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-violet-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
                                     </div>
                                 )}
                             </div>
 
-                            {jiraIssueTypesList.length > 0 && (
-                                <div className="bg-slate-50 border border-slate-200 rounded-lg overflow-hidden">
-                                    <button type="button" onClick={() => setIsIssueTypeAccordionOpen(!isIssueTypeAccordionOpen)} className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all">
-                                        <span className="flex items-center gap-2">
-                                            <span>Worktypes</span>
-                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
+                            <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div className="flex flex-col gap-2">
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-xs font-bold text-slate-800">Worktypes</span>
+                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getFilterBadgeClass(activeIssueTypesCount, jiraIssueTypesList.length)}`}>
                                                 {activeIssueTypesCount}/{jiraIssueTypesList.length}
                                             </span>
-                                        </span>
-                                        <span className="text-slate-400 text-[10px]">{isIssueTypeAccordionOpen ? '▲' : '▼'}</span>
-                                    </button>
-
-                                    {isIssueTypeAccordionOpen && (
-                                        <div className="p-2.5 border-t border-slate-200 bg-slate-50">
-                                            <div className="flex justify-between items-center mb-1.5">
-                                                <span className="text-[10px] font-bold text-slate-500 uppercase">Include Types</span>
-                                                <div className="flex gap-1 text-[9px]">
-                                                    <button type="button" onClick={() => toggleAllIssueTypes(true)} className="text-indigo-600 hover:underline font-bold">All</button>
-                                                    <span className="text-slate-300">|</span>
-                                                    <button type="button" onClick={() => toggleAllIssueTypes(false)} className="text-slate-500 hover:underline">None</button>
-                                                </div>
+                                        </div>
+                                        {jiraIssueTypesList.length > 0 && (
+                                            <div className="flex gap-1.5 text-[10px]">
+                                                <button type="button" onClick={() => toggleAllIssueTypes(true)} className="text-blue-600 hover:text-blue-700 hover:underline font-semibold">All</button>
+                                                <span className="text-slate-300">|</span>
+                                                <button type="button" onClick={() => toggleAllIssueTypes(false)} className="text-slate-500 hover:underline">None</button>
                                             </div>
-                                            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                                                {jiraIssueTypesList.map(type => {
-                                                    const isChecked = !!checkedIssueTypesMap[type];
-                                                    return (
-                                                        <div key={type} onClick={() => setCheckedIssueTypesMap(p => ({ ...p, [type]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                            <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                            <span className="text-[10px] font-semibold">{type}</span>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
+                                        )}
+                                    </div>
+                                    {jiraIssueTypesList.length === 0 ? (
+                                        <div className="py-2 text-center text-xs text-slate-400 italic">No worktypes loaded yet.</div>
+                                    ) : (
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {jiraIssueTypesList.map(type => {
+                                                const isChecked = !!checkedIssueTypesMap[type];
+                                                return (
+                                                    <div key={type} onClick={() => setCheckedIssueTypesMap(p => ({ ...p, [type]: !isChecked }))} className={`px-2.5 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                        <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-blue-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                        <span className="text-[11px]">{type}</span>
+                                                    </div>
+                                                );
+                                            })}
                                         </div>
                                     )}
                                 </div>
-                            )}
 
-                            {jiraPrioritiesList.length > 0 && (
-                                <div className="bg-slate-50 border border-slate-200 rounded-lg overflow-hidden">
-                                    <button type="button" onClick={() => setIsPriorityAccordionOpen(!isPriorityAccordionOpen)} className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all">
-                                        <span className="flex items-center gap-2">
-                                            <span>Priorities</span>
-                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
+                                <div className="flex flex-col gap-2 sm:border-l sm:border-slate-100 sm:pl-4">
+                                    <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-xs font-bold text-slate-800">Priorities</span>
+                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getFilterBadgeClass(activePrioritiesCount, jiraPrioritiesList.length)}`}>
                                                 {activePrioritiesCount}/{jiraPrioritiesList.length}
                                             </span>
+                                        </div>
+                                        {jiraPrioritiesList.length > 0 && (
+                                            <div className="flex gap-1.5 text-[10px]">
+                                                <button type="button" onClick={() => toggleAllPriorities(true)} className="text-blue-600 hover:text-blue-700 hover:underline font-semibold">All</button>
+                                                <span className="text-slate-300">|</span>
+                                                <button type="button" onClick={() => toggleAllPriorities(false)} className="text-slate-500 hover:underline">None</button>
+                                            </div>
+                                        )}
+                                    </div>
+                                    {jiraPrioritiesList.length === 0 ? (
+                                        <div className="py-2 text-center text-xs text-slate-400 italic">No priorities loaded yet.</div>
+                                    ) : (
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {jiraPrioritiesList.map(priority => {
+                                                const isChecked = !!checkedPrioritiesMap[priority];
+                                                return (
+                                                    <div key={priority} onClick={() => setCheckedPrioritiesMap(p => ({ ...p, [priority]: !isChecked }))} className={`px-2.5 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                        <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-blue-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                        <span className="text-[11px]">{priority}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-bold text-slate-800">Tags [Type]</span>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${getFilterBadgeClass(activeTagsCount, filteredJiraTagsList.length)}`}>
+                                            {activeTagsCount}/{filteredJiraTagsList.length}
                                         </span>
-                                        <span className="text-slate-400 text-[10px]">{isPriorityAccordionOpen ? '▲' : '▼'}</span>
+                                    </div>
+                                    {filteredJiraTagsList.length > 0 && (
+                                        <div className="flex gap-1.5 text-[10px]">
+                                            <button type="button" onClick={() => toggleAllJiraTags(true)} className="text-blue-600 hover:text-blue-700 hover:underline font-semibold">All</button>
+                                            <span className="text-slate-300">|</span>
+                                            <button type="button" onClick={() => toggleAllJiraTags(false)} className="text-slate-500 hover:underline">None</button>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {jiraTagsList.length === 0 ? (
+                                    <div className="py-2 text-center text-xs text-slate-400 italic">No tags loaded yet.</div>
+                                ) : filteredJiraTagsList.length === 0 ? (
+                                    <div className="py-2 text-center text-[11px] text-slate-400 italic">
+                                        No tags match the selected Statuses, Worktypes, and Priorities.
+                                    </div>
+                                ) : (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {filteredJiraTagsList.map(tag => {
+                                            const isChecked = !!checkedJiraTagsMap[tag];
+                                            return (
+                                                <div key={tag} onClick={() => setCheckedJiraTagsMap(p => ({ ...p, [tag]: !isChecked }))} className={`px-2.5 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-blue-50 border border-blue-200 text-blue-700 font-semibold' : 'bg-white border border-slate-200 text-slate-600 font-medium hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900'}`}>
+                                                    <span className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[8px] font-bold shrink-0 ${isChecked ? 'bg-blue-600 text-white' : 'bg-white border border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
+                                                    <span className="text-[11px]">{tag}</span>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        </section>
+                    </div>
+
+                    <aside className="lg:col-span-5 lg:sticky lg:top-16 min-w-0">
+                        <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col overflow-hidden lg:max-h-[calc(100vh-5rem)]">
+                            <div className="px-4 py-3 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <span className={`w-2 h-2 rounded-full shrink-0 ${outputReport ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
+                                    <h2 className="text-xs font-bold text-slate-900 truncate">Live Report Preview</h2>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={handleGenerate}
+                                        disabled={isGenerating}
+                                        className="px-3.5 h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                    >
+                                        {isGenerating ? (
+                                            <>
+                                                <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
+                                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                                </svg>
+                                                <span>Generating...</span>
+                                            </>
+                                        ) : (
+                                            <span>Generate Report</span>
+                                        )}
                                     </button>
 
-                                    {isPriorityAccordionOpen && (
-                                        <div className="p-2.5 border-t border-slate-200 bg-slate-50">
-                                            <div className="flex justify-between items-center mb-1.5">
-                                                <span className="text-[10px] font-bold text-slate-500 uppercase">Include Priorities</span>
-                                                <div className="flex gap-1 text-[9px]">
-                                                    <button type="button" onClick={() => toggleAllPriorities(true)} className="text-indigo-600 hover:underline font-bold">All</button>
-                                                    <span className="text-slate-300">|</span>
-                                                    <button type="button" onClick={() => toggleAllPriorities(false)} className="text-slate-500 hover:underline">None</button>
-                                                </div>
+                                    <button
+                                        type="button"
+                                        onClick={executeCopy}
+                                        disabled={!outputReport}
+                                        className="px-3 h-8 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:border disabled:border-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                    >
+                                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                                        </svg>
+                                        <span>Copy Report</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div data-preview-scroll className="p-3 bg-slate-100/70 overflow-y-auto min-h-0 space-y-2.5">
+                                {reportSections.length > 0 ? (
+                                    <>
+                                        {hasEditedSections && (
+                                            <div className="flex items-center justify-between px-3 py-1.5 bg-amber-50 border border-amber-200 rounded-lg">
+                                                <span className="text-[11px] font-semibold text-amber-800">Report has manual edits</span>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleResetAllSections}
+                                                    className="text-[11px] font-bold text-amber-700 hover:text-amber-900 underline"
+                                                >
+                                                    Reset All
+                                                </button>
                                             </div>
-                                            <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                                                {jiraPrioritiesList.map(priority => {
-                                                    const isChecked = !!checkedPrioritiesMap[priority];
-                                                    return (
-                                                        <div key={priority} onClick={() => setCheckedPrioritiesMap(p => ({ ...p, [priority]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                            <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                            <span className="text-[10px] font-semibold">{priority}</span>
+                                        )}
+                                        {reportSections.map(section => {
+                                            const isEditing = editingSectionId === section.id;
+                                            const isEdited = section.content !== section.original;
+                                            const rowCount = Math.max(4, section.content.split('\n').length + 1);
+                                            return (
+                                                <div
+                                                    key={section.id}
+                                                    className={`bg-white border rounded-xl min-w-0 transition-all ${isEditing ? 'border-blue-400 ring-2 ring-blue-100 shadow-sm' : 'border-slate-200/90'}`}
+                                                >
+                                                    <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 rounded-t-xl flex items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <span className="text-[11px] font-bold text-slate-700 truncate">{section.title}</span>
+                                                            {isEdited && (
+                                                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                                                                    Edited
+                                                                </span>
+                                                            )}
                                                         </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-
-                            {jiraTagsList.length > 0 && (
-                                <div className="bg-slate-50 border border-slate-200 rounded-lg overflow-hidden">
-                                    <button type="button" onClick={() => setIsTagAccordionOpen(!isTagAccordionOpen)} className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all">
-                                        <span className="flex items-center gap-2">
-                                            <span>Tags [Type]</span>
-                                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
-                                                {activeTagsCount}/{filteredJiraTagsList.length}
-                                            </span>
-                                        </span>
-                                        <span className="text-slate-400 text-[10px]">{isTagAccordionOpen ? '▲' : '▼'}</span>
-                                    </button>
-
-                                    {isTagAccordionOpen && (
-                                        <div className="p-2.5 border-t border-slate-200 bg-slate-50">
-                                            <div className="flex justify-between items-center mb-1.5">
-                                                <span className="text-[10px] font-bold text-slate-500 uppercase">Include Tags</span>
-                                                <div className="flex gap-1 text-[9px]">
-                                                    <button type="button" onClick={() => toggleAllJiraTags(true)} className="text-indigo-600 hover:underline font-bold">All</button>
-                                                    <span className="text-slate-300">|</span>
-                                                    <button type="button" onClick={() => toggleAllJiraTags(false)} className="text-slate-500 hover:underline">None</button>
+                                                        <div className="flex items-center gap-2 shrink-0">
+                                                            {isEdited && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleResetSection(section.id)}
+                                                                    className="text-[10px] font-semibold text-slate-500 hover:text-blue-600 underline"
+                                                                >
+                                                                    Reset
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setEditingSectionId(isEditing ? null : section.id)}
+                                                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-all ${isEditing ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'}`}
+                                                            >
+                                                                {isEditing ? 'Done' : 'Edit'}
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                    <div className="p-3 min-w-0">
+                                                        {isEditing ? (
+                                                            <textarea
+                                                                value={section.content}
+                                                                onChange={e => handleSectionContentChange(section.id, e.target.value)}
+                                                                ref={el => {
+                                                                    if (el) {
+                                                                        const scrollContainer = el.closest('[data-preview-scroll]');
+                                                                        const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : null;
+                                                                        el.style.height = 'auto';
+                                                                        el.style.height = `${el.scrollHeight + 2}px`;
+                                                                        if (scrollContainer && prevScrollTop !== null) {
+                                                                            scrollContainer.scrollTop = prevScrollTop;
+                                                                        }
+                                                                    }
+                                                                }}
+                                                                rows={rowCount}
+                                                                spellCheck={false}
+                                                                autoFocus
+                                                                className="w-full box-border bg-slate-50 p-2 rounded-lg border border-slate-200 text-slate-800 font-mono text-xs leading-relaxed focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 resize-none overflow-y-auto"
+                                                            />
+                                                        ) : (
+                                                            <pre className="text-slate-800 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed select-text">
+                                                                {section.content}
+                                                            </pre>
+                                                        )}
+                                                    </div>
                                                 </div>
-                                            </div>
-                                            {filteredJiraTagsList.length === 0 ? (
-                                                <div className="p-2 text-center text-[11px] text-slate-400 italic">
-                                                    No tags match the selected Statuses, Worktypes, and Priorities.
-                                                </div>
-                                            ) : (
-                                                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                                                    {filteredJiraTagsList.map(tag => {
-                                                        const isChecked = !!checkedJiraTagsMap[tag];
-                                                        return (
-                                                            <div key={tag} onClick={() => setCheckedJiraTagsMap(p => ({ ...p, [tag]: !isChecked }))} className={`px-2 py-1 rounded-md border flex items-center gap-1.5 cursor-pointer transition-all ${isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-white border-slate-200 text-slate-600'}`}>
-                                                                <span className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center text-[8px] font-bold ${isChecked ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white border-slate-300'}`}>{isChecked ? '✓' : ''}</span>
-                                                                <span className="text-[10px] font-semibold">{tag}</span>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
+                                            );
+                                        })}
+                                    </>
+                                ) : (
+                                    <div className="py-24 flex flex-col items-center justify-center text-center p-6 text-slate-400">
+                                        <svg className="w-10 h-10 mb-3 text-slate-300" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                        </svg>
+                                        <p className="text-xs font-bold text-slate-500">No Report Generated Yet</p>
+                                        <p className="text-[11px] mt-1 max-w-xs">
+                                            Fill in the configuration on the left and click <strong>Generate Report</strong> to preview your formatted QC report here.
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
                         </div>
-                    </section>
+                    </aside>
                 </main>
             </div>
 
-            <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40">
-                <div className="bg-white/95 backdrop-blur-md border border-slate-200 text-slate-900 rounded-xl p-1.5 shadow-2xl flex items-center justify-center gap-2">
-                    <button
-                        type="button"
-                        onClick={handleGenerate}
-                        disabled={isGenerating}
-                        className="w-36 h-9 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-md transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                        {isGenerating ? (
-                            <>
-                                <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
-                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                </svg>
-                                <span>Generating...</span>
-                            </>
-                        ) : (
-                            <span>Generate Report</span>
-                        )}
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => setIsPreviewOpen(true)}
-                        disabled={!outputReport}
-                        className="w-24 h-9 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 transition-all disabled:opacity-40 flex items-center justify-center whitespace-nowrap"
-                    >
-                        Preview
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={executeCopy}
-                        disabled={!outputReport}
-                        className="w-24 h-9 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all disabled:opacity-40 disabled:bg-slate-200 disabled:text-slate-500 flex items-center justify-center gap-1.5 whitespace-nowrap"
-                    >
-                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
-                        </svg>
-                        <span>Copy</span>
-                    </button>
-                </div>
-            </div>
-
-            {isPreviewOpen && (
+            {isTcMappingModalOpen && (
                 <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
-                        <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
-                            <h3 className="text-sm font-bold text-slate-800">Generated Report Preview</h3>
-                            <button type="button" onClick={() => setIsPreviewOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition-all">✕</button>
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col overflow-hidden">
+                        <div className="px-5 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
+                                </div>
+                                <div>
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="text-sm font-bold text-slate-900">In Progress / Failed TCs Mapping ({inProgressTcs.length})</h3>
+                                        {unmatchedTcsCount > 0 && (
+                                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                                                {unmatchedTcsCount} unmatched
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">Review and map test cases to their corresponding Google Spreadsheet file and tab to fetch detailed percentage progress.</p>
+                                </div>
+                            </div>
+                            <button type="button" onClick={() => setIsTcMappingModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 transition-all">✕</button>
                         </div>
-                        <div className="p-6 overflow-y-auto flex-1 bg-slate-50 text-slate-800 font-mono text-xs whitespace-pre-wrap leading-relaxed select-text">
-                            {outputReport}
+
+                        <div className="px-5 py-3 border-b border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <div className="bg-slate-100 p-0.5 rounded-lg flex items-center border border-slate-200">
+                                    <button
+                                        type="button"
+                                        onClick={() => setTcMappingFilter('all')}
+                                        className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${tcMappingFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                    >
+                                        All TCs ({inProgressTcs.length})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTcMappingFilter('unmatched')}
+                                        className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 ${tcMappingFilter === 'unmatched' ? 'bg-white text-rose-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+                                    >
+                                        <span>Unmatched only</span>
+                                        <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-50 text-rose-700">{unmatchedTcsCount}</span>
+                                    </button>
+                                </div>
+
+                                <input
+                                    type="text"
+                                    value={tcMappingSearch}
+                                    onChange={e => setTcMappingSearch(e.target.value)}
+                                    placeholder="Search test cases..."
+                                    className="h-8 w-56 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all"
+                                />
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-medium text-slate-400">
+                                    Showing {filteredModalTcs.length} of {inProgressTcs.length} test cases
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={handleLoadInProgressTcs}
+                                    disabled={isLoadingTcsMapping}
+                                    className="px-2.5 h-8 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 text-xs font-semibold rounded-lg transition-all disabled:opacity-50"
+                                >
+                                    {isLoadingTcsMapping ? "Loading..." : "↻ Reload"}
+                                </button>
+                            </div>
                         </div>
-                        <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-3 bg-slate-50">
-                            <button type="button" onClick={() => { executeCopy(); setIsPreviewOpen(false); }} className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md transition-all flex items-center gap-1.5">
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" /></svg>
-                                <span>Copy to Clipboard</span>
+
+                        <div className="p-5 overflow-y-auto flex-1 bg-slate-50/50">
+                            {inProgressTcs.length === 0 ? (
+                                <div className="py-12 text-center text-xs text-slate-400 italic bg-white rounded-xl border border-dashed border-slate-200">
+                                    No In Progress or Failed test cases loaded yet. Click <strong>↻ Reload</strong> or run <strong>Generate Report</strong>.
+                                </div>
+                            ) : filteredModalTcs.length === 0 ? (
+                                <div className="py-12 text-center text-xs text-slate-400 italic bg-white rounded-xl border border-dashed border-slate-200">
+                                    No test cases match the current filter.
+                                </div>
+                            ) : (
+                                <div className="bg-white border border-slate-200 rounded-xl overflow-visible">
+                                    <div className="grid grid-cols-12 gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wide rounded-t-xl">
+                                        <div className="col-span-4">Test Case Name</div>
+                                        <div className="col-span-1 text-center">Remaining</div>
+                                        <div className="col-span-1 text-center">Status</div>
+                                        <div className="col-span-4">TC File</div>
+                                        <div className="col-span-2">Sheet Tab</div>
+                                    </div>
+                                    <div className="divide-y divide-slate-100">
+                                        {filteredModalTcs.map(({ tc, originalIndex }) => {
+                                            const isFailed = tc.status.toLowerCase().includes('fail');
+                                            const isUnmatched = !tc.selectedFileId || !tc.selectedTab;
+                                            const fileOptions = driveFolderFiles.map(f => ({ value: f.id, label: f.name }));
+                                            const tabOptions = (driveFileTabsMap[tc.selectedFileId] || []).map(t => ({ value: t, label: t }));
+                                            return (
+                                                <div
+                                                    key={tc.id}
+                                                    className={`grid grid-cols-12 gap-3 px-4 py-2.5 items-center transition-colors ${isUnmatched ? 'bg-rose-50/60' : 'hover:bg-slate-50/70'}`}
+                                                >
+                                                    <div className="col-span-4 text-xs font-semibold text-slate-800 break-words leading-snug">
+                                                        {tc.name}
+                                                    </div>
+                                                    <div className="col-span-1 text-center text-xs font-bold text-slate-600">
+                                                        {tc.remaining}
+                                                    </div>
+                                                    <div className="col-span-1 text-center">
+                                                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${isFailed ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                                                            {tc.status}
+                                                        </span>
+                                                    </div>
+                                                    <div className="col-span-4 min-w-0">
+                                                        <SearchableDropdown
+                                                            options={fileOptions}
+                                                            value={tc.selectedFileId}
+                                                            onChange={(val) => handleTcFileChange(originalIndex, val)}
+                                                            placeholder="Select File..."
+                                                            isError={!tc.selectedFileId}
+                                                            wrapText={true}
+                                                        />
+                                                    </div>
+                                                    <div className="col-span-2 min-w-0">
+                                                        <SearchableDropdown
+                                                            options={tabOptions}
+                                                            value={tc.selectedTab}
+                                                            onChange={(val) => handleTcTabChange(originalIndex, val)}
+                                                            placeholder={tc.selectedFileId ? "Select Tab..." : "File first..."}
+                                                            isError={Boolean(tc.selectedFileId) && !tc.selectedTab}
+                                                            wrapText={true}
+                                                        />
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-between bg-slate-50">
+                            <span className="text-xs font-semibold text-slate-600">
+                                {mappedTcsCount} of {inProgressTcs.length} test cases successfully mapped.
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setIsTcMappingModalOpen(false)}
+                                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-all"
+                            >
+                                Done
                             </button>
                         </div>
                     </div>
@@ -3628,9 +4107,9 @@ export default function App() {
             {toasts.length > 0 && (
                 <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[100] flex flex-col gap-3 w-full max-w-lg pointer-events-none">
                     {toasts.map(toast => (
-                        <div key={toast.id} className={`pointer-events-auto p-3.5 rounded-2xl shadow-xl border text-xs font-bold flex items-center justify-between gap-4 transition-all ${toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : (toast.type === 'loading' ? 'bg-indigo-50 border-indigo-200 text-indigo-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800')}`}>
+                        <div key={toast.id} className={`pointer-events-auto p-3.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center justify-between gap-4 transition-all ${toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : (toast.type === 'loading' ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800')}`}>
                             <div className="flex items-center gap-2.5">
-                                {toast.type === 'loading' && <svg className="animate-spin h-4 w-4 text-indigo-600 shrink-0" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
+                                {toast.type === 'loading' && <svg className="animate-spin h-4 w-4 text-blue-600 shrink-0" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
                                 <span className="text-sm leading-snug">{toast.message}</span>
                             </div>
                             {toast.type !== 'loading' && (
